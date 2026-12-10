@@ -6,28 +6,19 @@ A lightweight multi-agent workflow spec and Git/CLI guardrail toolkit for solo l
 
 ## Quick Start
 
-- **Requirements**: `git`, `bash`, `python3`, `shasum` (macOS / Unix); `hc` (`herdr-core`, only for `corral-spawn`/`corral-teardown`); `~/.local/bin` on `PATH`.
+Open your coding agent in the project you want to opt in and send it this:
 
-### 1. Install from a Stable Clone
-
-Do not install from your dev checkout or a task worktree—edits there immediately affect running tools and rules. Clone a separate copy to a long-lived path, check out a verified commit (at minimum, one where the tests pass), and install from there. Replace `VERIFIED_SHA` with that commit's full SHA first; if any step fails, installation does not proceed:
-
-```sh
-git clone https://github.com/hanpei/agent-corral.git ~/.local/share/agent-corral &&
-cd ~/.local/share/agent-corral &&
-git checkout VERIFIED_SHA &&
-./install.sh
+```text
+If ~/.local/share/agent-corral does not exist, clone https://github.com/hanpei/agent-corral there; if it exists, do not update it. Then follow its INSTALL.md to install agent-corral and opt in the current project.
 ```
 
-`install.sh` only symlinks `bin/corral-*` into `~/.local/bin/` and never touches dotfiles, global rules, Herdr templates, or Git config. Any existing entry pointing elsewhere exits with `BLOCK` without overwriting.
+This has your agent download and run code from this repo, so feel free to read [`INSTALL.md`](INSTALL.md) (in Chinese) first. The agent checks requirements, runs the tests, installs the commands, and fills in the config for your project. Before committing files or installing the Git hook, it shows you the changes and asks for approval.
 
-### 2. Opt a Project In (3 Steps)
+- **Requirements**: macOS / Unix with `git`, `bash`, `python3`, and `shasum`, plus `~/.local/bin` on `PATH`; spawning and tearing down workers also needs `hc` (`herdr-core`).
+- **What it touches**: It only adds `corral-*` symlinks to `~/.local/bin/`, never overwriting existing files or changing dotfiles or global config. Mutating commands work only in explicitly opted-in projects.
+- **What the hook does**: It guards against linked worktrees accidentally moving `main` or `integration/*`; **it is an accident guard, not a security boundary**.
 
-Mutating commands require explicit opt-in and refuse to run otherwise. Before first use, open the target repo's main checkout with each agent so the user can confirm folder trust.
-
-1. Copy [`templates/project-profile.md`](templates/project-profile.md) to `docs/agents/workflow-profile.md` (or reuse `docs/agents/orchestration.md`), fill in every item for your project, and keep `agent-corral: enabled` on line 1; in `AGENTS.md`, tell agents to read the stable clone's `workflow.md` (absolute path) and the project profile only when the user explicitly asks for Herdr orchestration; then commit these changes.
-2. With authorization, run `corral-ref-guard install` from the repo root. The hook guards against linked worktrees accidentally moving `main` or `integration/*` while leaving the primary checkout unaffected; **it is an accident guard, not a security boundary**, never overwriting external hooks or bypassing `core.hooksPath`.
-3. Smoke-test spawn, checks, fast-forward merge, and teardown with one small ticket.
+To install manually, follow the same `INSTALL.md`.
 
 ## Roles at a Glance
 
@@ -67,11 +58,20 @@ Workers may write reports to another sandbox-authorized root before the Orchestr
 
 ## Maintenance & Troubleshooting
 
-- **Updating the stable clone**: Update to a verified commit only when no opted-in project has an active batch (record the SHA in `STATE.md`); re-run `./install.sh` if new `corral-*` commands were added.
+- **Updating the stable clone**: Update to a verified commit only when no opted-in project has an active batch (record the SHA in `STATE.md`); re-run `./install.sh` if new `corral-*` commands were added. A clone without `INSTALL.md` is an older version that does not support `--uninstall`; update it before installing or uninstalling.
 - **Hook changes**: Run `corral-ref-guard uninstall` in every opted-in project with the old version first, update the stable clone, then run `corral-ref-guard install`.
-- **Moving the install location**: Verify and remove only old `corral-*` symlinks in `~/.local/bin/` (leave other files untouched), then run `./install.sh` from the new clone and update the stable-clone path in each opted-in project's `AGENTS.md`.
+- **Moving the install location**: Run `./install.sh --uninstall` from the old clone, then run `./install.sh` from the new clone and update the stable-clone path in each opted-in project's `AGENTS.md`.
 - **First message did not start**: For `sent=false`, read the terminal to confirm it never arrived; for `sent=true` and `started=false` (a trust dialog is only a possible cause, not confirmed), read the terminal to confirm it has not started. Clear any blocker, resend once, and verify—never spawn a duplicate.
-- **Opting out**: With authorization, run `corral-ref-guard uninstall` from the repo root first, then remove the opt-in marker.
+
+## Uninstall
+
+Make sure no batch is active, then send this to your agent:
+
+```text
+Follow the uninstall section (“卸载”) of ~/.local/share/agent-corral/INSTALL.md to opt the current project out of agent-corral. List everything you will change or delete first, and wait for my approval.
+```
+
+This only opts out the current project. To remove agent-corral from your computer, opt out every project first, then have the agent follow the same section to delete the command symlinks and the stable clone. Your external `_notes/` and batch records are not deleted.
 
 ## Running Tests
 

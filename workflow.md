@@ -3,7 +3,7 @@
 ## 接入与适用范围
 
 默认单会话；用户明确授权多角色编排时才启用。开发方法（例如 tdd / Matt Pocock skills）由项目决定，workflow 只管理合同、隔离、验收与交付。
-从独立稳定副本安装 CLI，所有接入项目均无活跃批次时才更新该副本；每批 STATE.md 记录 workflow commit SHA。安装、更新、项目接入与首次信任操作见 [README](README.md)。
+从独立稳定副本安装 CLI，所有接入项目均无活跃批次时才更新该副本；每批 STATE.md 记录 workflow commit SHA。安装、项目接入与首次信任操作见 [INSTALL](INSTALL.md)，更新见 [README](README.md)。
 接入声明与 profile 必须纳入项目基线；未接入项目的写入型 corral-* 必须拒绝。hook 安装/卸载须授权；已有外部 hook 或 core.hooksPath 时 BLOCK，联系所有者手动接入，不覆盖、不关闭原 hook。
 
 ## 角色与授权
