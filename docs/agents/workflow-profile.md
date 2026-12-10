@@ -1,0 +1,22 @@
+agent-corral: enabled
+
+# agent-corral 自身的 workflow profile
+
+本仓用已安装的稳定版 agent-corral 维护自身。本机绝对路径、模板名与档位不写在这里，由批次的 STATE.md 或仓外本地说明提供。
+
+- 主分支：main
+- 集成分支：integration/<batch>
+- worktree 根：`<worktrees>/agent-corral/`
+- run 目录：`<worktrees>/agent-corral/_runs/<batch>/`
+- 单票自测命令（在任务 worktree 根目录）：
+  ```sh
+  bash -n install.sh hooks/reference-transaction bin/corral-ref-guard bin/corral-ff bin/corral-report bin/corral-scope
+  for t in tests/test-*.sh; do "$t" || exit 1; done
+  ```
+- 固定候选完整验证入口：同上，在固定候选的干净 checkout 中运行。
+- 合 main 后交付构建及试用方式：无构建。批次清理完、且所有接入项目都没有活跃批次时，才更新稳定副本；若 `hooks/reference-transaction` 有变，先用旧版在各接入项目 `corral-ref-guard uninstall`，更新后再 `install`。
+- 高风险路径（需独立审查）：`bin/corral-ff`、`bin/corral-teardown`、`bin/corral-ref-guard`、`hooks/`、`install.sh`，以及 `bin/corral-spawn` 的任务记录写入。
+- 需另行批准的更改：新增运行时依赖、放宽护栏或清理条件、删除或削弱测试。
+- 项目禁令：不从任务 worktree 运行 `install.sh` 到真实 HOME；不用候选版 `corral-*` 操作真实仓库或真实 `hc`；不改 dotfiles、全局配置与 Herdr 模板；不自动 push。
+- 审查依据：票据合同、`workflow.md`、`README.md`。
+- 报告目录：worker 写入其沙箱已授权的临时目录（合同 `Report:` 给出绝对路径），由 Orchestrator 归档到 run 目录的 `reports/`。
