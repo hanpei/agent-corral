@@ -10,12 +10,12 @@
 
 ### 1. 从独立稳定副本安装
 
-不要从开发主仓或任务 worktree 安装，否则开发中的改动会立刻影响正在使用的工具与规则。另外克隆一份到长期保留的位置，检出已验证的提交（至少在该提交上跑通测试），再从那里安装：
+不要从开发主仓或任务 worktree 安装，否则开发中的改动会立刻影响正在使用的工具与规则。另外克隆一份到长期保留的位置，检出已验证的提交（至少在该提交上跑通测试），再从那里安装。先把 `VERIFIED_SHA` 换成该提交的完整 SHA；任一步失败都会停止，不会继续安装：
 
 ```sh
-git clone https://github.com/hanpei/agent-corral.git ~/.local/share/agent-corral
-cd ~/.local/share/agent-corral
-git checkout <已验证提交的 SHA>
+git clone https://github.com/hanpei/agent-corral.git ~/.local/share/agent-corral &&
+cd ~/.local/share/agent-corral &&
+git checkout VERIFIED_SHA &&
 ./install.sh
 ```
 

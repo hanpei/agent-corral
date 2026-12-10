@@ -10,12 +10,12 @@ A lightweight multi-agent workflow spec and Git/CLI guardrail toolkit for solo l
 
 ### 1. Install from a Stable Clone
 
-Do not install from your dev checkout or a task worktree—edits there immediately affect running tools and rules. Clone a separate copy to a long-lived path, check out a verified commit (at minimum, one where the tests pass), and install from there:
+Do not install from your dev checkout or a task worktree—edits there immediately affect running tools and rules. Clone a separate copy to a long-lived path, check out a verified commit (at minimum, one where the tests pass), and install from there. Replace `VERIFIED_SHA` with that commit's full SHA first; if any step fails, installation does not proceed:
 
 ```sh
-git clone https://github.com/hanpei/agent-corral.git ~/.local/share/agent-corral
-cd ~/.local/share/agent-corral
-git checkout <verified-commit-sha>
+git clone https://github.com/hanpei/agent-corral.git ~/.local/share/agent-corral &&
+cd ~/.local/share/agent-corral &&
+git checkout VERIFIED_SHA &&
 ./install.sh
 ```
 
