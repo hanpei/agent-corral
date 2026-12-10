@@ -23,7 +23,7 @@
 
 ### 1. 安装 CLI 软链
 
-在仓库根目录执行一次：
+为避免自举开发或任务分支修改运行中的工具与规则，使用独立于开发主仓、任务 worktree 的稳定副本。另行克隆本仓到一个长期保留的位置，检出已验证的提交，在该副本根目录执行一次：
 
 ```sh
 ./install.sh
@@ -31,24 +31,26 @@
 
 脚本会将 `bin/corral-*` 软链到 `~/.local/bin/`。若目标路径已存在非指向本仓的文件，脚本会直接 `BLOCK` 退出，不会覆盖。
 
-> 不要在任何活跃批次进行中更新本仓库；每批应在 `STATE.md` 记录当前 `agent-corral` 的 commit SHA。
+> 所有接入项目均无活跃批次时，才将稳定副本更新到已验证的提交；每批在 `STATE.md` 记录该副本的 commit SHA。若 hook 有变，须先用旧版在各接入项目卸载匹配的 hook（`corral-ref-guard uninstall`），再更新稳定副本，最后重新安装 hook（`corral-ref-guard install`）。CLI 软链仍指向原稳定副本，无需切换到开发仓。
 
 ### 2. 项目接入（三步）
 
+首次接入前，先在目标项目主仓打开将使用的 Agent，由用户确认目录信任。
+
 1. **添加项目 Profile 与接入声明**
    - 复制 [`templates/project-profile.md`](templates/project-profile.md) 到目标项目的 `docs/agents/workflow-profile.md`（或复用已有 `docs/agents/orchestration.md`），按项目实际情况填写，并保留首行 `agent-corral: enabled`。
-   - 在目标项目的 `AGENTS.md` 中声明：仅当用户明确要求 Herdr 编排时，才读取本仓 `workflow.md` 的绝对路径和项目 profile。
+   - 在目标项目的 `AGENTS.md` 中声明：仅当用户明确要求 Herdr 编排时，才读取稳定副本中 `workflow.md` 的绝对路径和项目 profile。
    - 将上述配置提交到项目基线。
 2. **安装本地引用护栏 Hook**
-   在目标项目根目录执行：
+   经授权在目标项目根目录执行：
    ```sh
    corral-ref-guard install
    ```
    Hook 仅防止 linked worktree 误移动 `main` 与 `integration/*`，不影响主 checkout 的正常 Git 操作（注意：它是防误操作护栏，不是安全权限边界）。
 3. **小票试跑**
-   用一个小型 ticket 验证派发、范围/报告核验、快进合入与清理链路。
+   用一个小型 ticket 验证派发、范围/报告核验、快进合入与清理链路。若任务记录中的首消息为 `sent=true` 但 `started=false`，信任对话框可能是原因，并非已证实。先读取原终端，核实是否已经启动；若确认未启动且信任等阻碍已解决，只向该终端补发一次原消息并核实状态，不再重复派发 worker。
 
-**退出接入**：先在项目根目录执行 `corral-ref-guard uninstall` 卸载匹配的 hook，再移除项目中的接入声明。
+**退出接入**：经授权先在项目根目录执行 `corral-ref-guard uninstall` 卸载匹配的 hook，再移除项目中的接入声明。
 
 ## 角色概览
 
@@ -76,15 +78,35 @@
 
 ```text
 agent-corral/
+├── AGENTS.md                     # 项目 Agent 规则
+├── CLAUDE.md                     # Claude 入口
 ├── README.md                     # 项目概览与快速上手
 ├── workflow.md                   # 唯一运行时协作规则文档（含合同与 STATE.md 骨架）
 ├── install.sh                    # 将 bin/corral-* 软链到 ~/.local/bin
 ├── bin/                          # CLI 工具（corral-ref-guard / corral-spawn / corral-scope / corral-report / corral-ff / corral-teardown）
 ├── hooks/reference-transaction   # 保护 main 与 integration/* 的 Git hook
 ├── templates/project-profile.md  # 项目接入配置模板
+├── docs/agents/workflow-profile.md  # 本仓自身的接入配置
 ├── tests/                        # 基于临时仓库与 mock hc 的自动化测试
 └── LICENSE                       # MIT
 ```
+
+## 仓外工作目录
+
+```text
+<worktrees>/<repo>/                   # 普通目录，长期保留
+├── _runs/                            # 普通目录，长期保留
+│   └── <batch>/                      # 普通目录，批末按留档要求保留或删除
+│       ├── STATE.md                  # 批次台账
+│       ├── contracts/                # 合同
+│       ├── messages/                 # 交接消息
+│       ├── reports/                  # 归档报告及证据指针
+│       └── tasks/                    # CLI 写入的任务 JSON
+├── integration/<batch>/              # 可选，git worktree add 创建，批末回收
+└── task/<batch>-<id>-<attempt>/      # git worktree add 创建，批末回收
+```
+
+普通目录由调度人准备（CLI 自动创建任务记录目录）；worker 的报告可能先写入其获授权的其他写根，再归档到 reports/。任务与集成 worktree 均须在合入主分支、确认干净且无人使用后，通过 Git 正常回收，不直接删除目录。开发主仓和独立稳定副本长期保留，不属于批次清理范围。
 
 ## 运行测试
 

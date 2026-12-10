@@ -20,3 +20,4 @@ agent-corral: enabled
 - 项目禁令：不从任务 worktree 运行 `install.sh` 到真实 HOME；不用候选版 `corral-*` 操作真实仓库或真实 `hc`；不改 dotfiles、全局配置与 Herdr 模板；不自动 push。
 - 审查依据：票据合同、`workflow.md`、`README.md`。
 - 报告目录：worker 写入其沙箱已授权的临时目录（合同 `Report:` 给出绝对路径），由 Orchestrator 归档到 run 目录的 `reports/`。
+- 推送门禁：每次推送前，由专职只读审查者对 `origin/main..candidate` 中每个提交及其变更、以及候选的完整文件树进行脱敏审查；PASS 仅对该固定候选 SHA 有效。发现泄露须重做含泄露的提交并重新审查，不得追加提交掩盖历史中的泄露。推送仍须用户授权。
