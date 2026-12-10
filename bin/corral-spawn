@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""Create a task worktree and launch one Herdr worker."""
+import argparse
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args], text=True).strip()
+
+
+def parse_launch_config(argv):
+    tokens = list(argv)
+    if len(tokens) >= 3 and Path(tokens[0]).name in ("sh", "bash", "zsh") and tokens[1] == "-c":
+        try:
+            tokens = shlex.split(tokens[2])
+        except ValueError:
+            pass
+    def flag(*names):
+        return next((tokens[i+1] for i, x in enumerate(tokens[:-1]) if x in names), None)
+    effort = next((x.split("=", 1)[1] for x in tokens if x.startswith("model_reasoning_effort=")), flag("--effort"))
+    return dict(model=flag("-m", "--model"), effort=effort)
+
+
+def write_json(path, data, exclusive=False):
+    tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}")
+    content = json.dumps(data, indent=2) + "\n"
+    try:
+        with tmp.open("w", encoding="utf-8") as file:
+            file.write(content)
+            file.flush()
+            os.fsync(file.fileno())
+        if exclusive:
+            os.link(tmp, path)
+        else:
+            os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    for name in ("run-dir", "batch", "task", "contract", "template", "parent", "base"):
+        p.add_argument("--" + name, required=True)
+    p.add_argument("--attempt", type=int, default=1)
+    p.add_argument("--branch")
+    p.add_argument("--worktree")
+    p.add_argument("--no-worktree", action="store_true")
+    p.add_argument("--message")
+    a = p.parse_args()
+
+    repo = Path(git("rev-parse", "--show-toplevel")).resolve()
+    if not any(f.is_file() and b"agent-corral: enabled" in f.read_bytes().split(b"\n")
+               for f in (repo / "docs/agents" / n for n in ("workflow-profile.md", "orchestration.md"))):
+        raise ValueError("agent-corral not enabled in this project")
+    if not re.fullmatch("[0-9a-f]{40}", a.base) or git("rev-parse", "--verify", a.base + "^{commit}") != a.base:
+        raise ValueError("base must be a full commit SHA")
+    if a.attempt < 1 or any(not re.fullmatch("[A-Za-z0-9_-][A-Za-z0-9_.-]*", s) for s in (a.task, a.batch)):
+        raise ValueError("invalid task, batch or attempt")
+    contract = Path(a.contract).resolve()
+    subprocess.run([Path(__file__).resolve().with_name("corral-scope"), "--check-contract", contract], check=True)
+    run = Path(a.run_dir).resolve()
+    meta = run / "tasks" / f"{a.task}-{a.attempt}.json"
+    if meta.exists() or meta.is_symlink():
+        raise ValueError(f"task attempt already recorded: {meta}")
+    meta.parent.mkdir(parents=True, exist_ok=True)
+    branch = wt = None
+    if a.no_worktree:
+        if a.branch:
+            raise ValueError("--branch is incompatible with --no-worktree")
+        cwd = Path(a.worktree).resolve() if a.worktree else repo
+        if not cwd.is_dir():
+            raise ValueError(f"launch directory absent: {cwd}")
+    else:
+        branch = a.branch or f"task/{a.batch}-{a.task}-{a.attempt}"
+        git("check-ref-format", "refs/heads/" + branch)
+        if subprocess.run(["git", "show-ref", "--verify", "--quiet", "refs/heads/" + branch]).returncode == 0:
+            raise ValueError(f"branch already exists: {branch}")
+        path = Path(a.worktree) if a.worktree else run.parent.parent / branch
+        if path.exists() or path.is_symlink():
+            raise ValueError(f"worktree path already exists: {path}")
+        wt = path.resolve()
+        cwd = wt
+
+    task = dict(repo=str(repo), batch=a.batch, task=a.task, attempt=a.attempt,
+                base=a.base, branch=branch, worktree=str(wt) if wt else None,
+                template=a.template, contract=str(contract),
+                hc_env={k: os.environ.get(k) for k in ("HC_SOCKET", "HC_SESSION")},
+                worktree_status="none" if a.no_worktree else "creating",
+                launch_status="pending")
+    write_json(meta, task, exclusive=True)
+
+    if not a.no_worktree:
+        git("worktree", "add", "-b", branch, str(wt), a.base)
+        task["worktree_status"] = "created"
+        write_json(meta, task)
+
+    message = a.message or f"Contract: {contract}; base: {a.base}; branch: {branch or '(none)'}; run: {run}"
+    labels = [arg for k in ("repo", "batch", "task", "attempt") for arg in ("--label", f"corral.{k}={task[k]}")]
+    task["launch_status"] = "launching"
+    write_json(meta, task)
+    launch = subprocess.run(["hc", "run", "--bg", "--json", "--cwd", str(cwd), "--parent", a.parent,
+                             "--outlive-parent", "--no-notify", *labels, a.template, message],
+                            capture_output=True, text=True)
+    if launch.stderr:
+        print(launch.stderr, file=sys.stderr, end="")
+    if not launch.stdout.strip():
+        raise ValueError(f"hc run returned no result (exit={launch.returncode}); see {meta}")
+    try:
+        info = json.loads(launch.stdout)
+    except json.JSONDecodeError as error:
+        raise ValueError(f"hc run returned invalid JSON (exit={launch.returncode}): {error}; see {meta}") from error
+    if not isinstance(info, dict) or not info.get("address"):
+        raise ValueError(f"hc run failed (exit={launch.returncode}): {launch.stdout.strip()}; see {meta}")
+    address = info["address"]
+    first_message = info.get("first_message")
+    task.update(terminal=address, first_message=first_message)
+    write_json(meta, task)
+
+    detail = info
+    if not all(k in detail for k in ("created_ms", "argv", "labels")):
+        inspect = subprocess.run(["hc", "get", "--json", address], capture_output=True, text=True)
+        if inspect.stderr:
+            print(inspect.stderr, file=sys.stderr, end="")
+        if inspect.returncode or not inspect.stdout.strip():
+            raise ValueError(f"hc get {address} failed (exit={inspect.returncode}); see {meta}")
+        try:
+            detail = json.loads(inspect.stdout)
+        except json.JSONDecodeError as error:
+            raise ValueError(f"hc get {address} returned invalid JSON: {error}; see {meta}") from error
+    if not isinstance(detail, dict) or not all(k in detail for k in ("created_ms", "argv", "labels")):
+        raise ValueError(f"hc get {address} missing identity fields; see {meta}")
+    got_labels = detail.get("labels") or {}
+    if any(got_labels.get("corral." + k) != str(task[k]) for k in ("repo", "batch", "task", "attempt")):
+        raise ValueError(f"hc get {address} label mismatch; see {meta}")
+
+    fm = first_message if isinstance(first_message, dict) else {}
+    delivered = launch.returncode == 0 and fm.get("sent") is True and fm.get("started") is not False
+    task.update(created_ms=detail["created_ms"], argv=detail["argv"],
+                launch_config=parse_launch_config(detail["argv"]),
+                launch_status="launched" if delivered else "incomplete")
+    write_json(meta, task)
+    if not delivered:
+        raise ValueError(f"hc launch/task delivery incomplete at {task['terminal']}: {first_message}; see {meta}")
+    print(f"PASS spawn {task['terminal']} {meta}")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
+        print(f"BLOCK spawn: {error}", file=sys.stderr)
+        sys.exit(1)

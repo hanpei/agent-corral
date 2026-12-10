@@ -1,0 +1,101 @@
+# agent-corral（单人、本地、Herdr）
+
+## 接入与适用范围
+
+默认单会话；用户明确授权多角色编排时才启用。开发方法（例如 tdd / Matt Pocock skills）由项目决定，workflow 只管理合同、隔离、验收与交付。
+一次执行 `./install.sh`（仅链接 bin/corral-* 到 ~/.local/bin）；不要在任何活跃批次中更新本仓。每批 STATE.md 记录 workflow commit SHA。
+接入三步：
+1. 复制并填写 [project-profile](templates/project-profile.md) 到项目的 docs/agents/workflow-profile.md（也可用已有 docs/agents/orchestration.md），在项目 AGENTS.md 中明确：用户要求 Herdr 编排时，读取本文件的绝对路径和项目 profile。将接入声明纳入项目基线。
+2. 在项目中经授权执行 `corral-ref-guard install`。它只安装 common Git dir 的匹配 hook，已有外部 hook 或 core.hooksPath 时 BLOCK，联系所有者手动接入，不覆盖、不关闭原 hook。hook 只防 linked worktree 误移动 main/integration/*，不是权限边界；root checkout 正常 Git 操作不受影响。
+3. 用一个小 ticket 验证派发、报告、FF、清理。未接入项目的写入型 corral-* 必须拒绝；不用改全局 AGENTS、Claude 规则、Herdr 模板或 Git 配置。退出接入时先经授权卸载匹配 hook（`corral-ref-guard uninstall`），再撤声明。
+
+## 角色与授权
+
+- **Lead**（用户对接人）
+  - 跟你聊需求、定产品/范围/交互与验收标准、收待决事项和复盘；用户确认后整理为批准的需求（目标、范围、验收点、限制）与固定 ref 发给 Orchestrator（批次授权内可决定细节）。
+  - 经用户确认可直接提交纯文档/流程变更（不触及产品代码与在途票）；产品清理完成后向用户汇报并直接提交简短验收总结，不再另开记录 worker。
+  - 不拆技术票、不选 worker 档位、不派 worker、不写应用代码、不代判验收 PASS。
+- **Orchestrator**（调度人）
+  - 负责把批准的需求拆票、编写每票合同、按复杂度选择 worker 档位，并完成派发、核对报告/证据、验收、FF 与清理。
+  - 不改需求和范围；遇范围扩张、数据丢失风险/新增依赖、风险接受、权限拒绝、例外清理或用户待决事项均退回 Lead，不直接向用户另行要决定。
+  - 授权批次持续到 `main` 合入、项目交付构建与清理，除非阻断或用户叫停；不 push，全局配置/dotfiles 变更须另出精确 diff 获批。
+- **Worker**（implementer / reviewer / verifier）
+  - 一次一项任务，不再派子 agent；implementer 只在自身 worktree 任务分支提交，reviewer 只读固定候选，verifier 在独立目录验证且不改源码/ref。
+  - 不得移动其他 ref、merge/rebase/push、绕开 hook 或权限；真实用户数据、真实 App、全局设置等遵守项目禁令。
+- **Advisor**（可选，独立参谋）
+  - 按需参与重要方案评审、流程评估或 UX 走查；默认只读提意见，不进派发/验收/合入主链路，不写应用代码、不派 worker、不审批 PASS。
+
+## 合同与分级
+
+每票：目标、固定完整 base SHA、允许路径（见附录）、验收点、报告路径、语义限制。由调用者选当前已批准合同（不要求先 commit），不能取 candidate 自己的文件作为授权。
+`Allowed paths:` 后非空字面 root-relative 列表，目录用尾部 /，不加通配符、反引号、占位符；依赖/锁文件或项目要求的敏感文件须单独批准。需扩大范围则先报告，不自行扩大；禁止无关削弱/跳过/删除测试来过关。
+- **Shape**：Direct 清楚可派；Analyse first 先报告问题/方案再由同一 implementer 实现；Design first 有产品/架构待决先交 Lead。
+- **Risk**：普通票实现者自测、scope/report；有数据丢失或项目定义的高风险票额外一次独立跨厂商审查。不逐票重复 verifier/Spec review；由 Orchestrator 按复杂度决定实现者档位、按风险决定审查强度。档位/最低测试与风险路径见 profile。
+
+## 派发
+
+批次冻结 base 与 integration ref，只派未阻塞的票。默认仓库外 `<worktrees>/<repo>/_runs/<batch>/`，人工准备 STATE.md、reports/、messages/；scripts 写 tasks/*.json。共享资源（例如真实 UI）按项目授权独占。
+从接入项目中执行（同一 checkout 用于后续 teardown；典型是项目 root checkout）：
+```sh
+corral-spawn --run-dir "$run" --batch "$batch" --task A --contract "$ticket" \
+  --template impl-high --parent "$parent" --base "$base" --branch "$branch"
+```
+默认 attempt=1、branch=task/<batch>-<task>-<attempt>、worktree=<run-dir>/../../<branch>，也可显式 --worktree。reviewer 或 verifier 可用 --no-worktree，--worktree 指定已准备的独占 cwd（不由该脚本创建/删除）；核对固定 SHA，不从正在编辑的 checkout 推断证据。
+创建工作树后立刻登记，hc 返回即记录 terminal、created_ms、argv、launch_config（启动值，不是观察到的运行值）。同一 task/attempt 不重复派发；部分失败保留资源记录，先对账（hc ls --all、git worktree list），再决定是否恢复或新的 attempt。
+- **Herdr 约定**：显式传 `--bg --json --cwd --parent --outlive-parent --no-notify`，保持正确 socket；模板留在 dotfiles 由 `agent-profile` 管理；启动 Codex 必须带 `--no-daemon`。
+- **异常与等待**：首消息未送达先检查终端和 trust 路径，不自动确认或重发；超时不是失败。按 `hc --skill` 用 `wait/get/read`，不盲目轮询。用户中断或权限拒绝不重派，其他可恢复中断最多重派一次。
+- **并发与 rebase**：实现票默认串行；仅当允许路径不相交、无逻辑依赖且均为低风险票时，Orchestrator 可并行派发（建议最多 2 票）。合入仍逐票 `corral-ff`：先完成先合入，后完成票由 Orchestrator 在其 worktree 中 `rebase` 到最新 `integration` tip（用 `git range-diff` 核对补丁），在新 SHA 上重跑自测、`corral-scope` 与 `corral-report` 后再 `corral-ff`（旧 PASS 作废）。遇 rebase 冲突或重测失败，Orchestrator 不手解代码，退回原 worker 在新 tip 上处理。
+
+## 验收与合入
+
+1. `corral-scope "$ticket" "$base" "$candidate"` 检查冻结提交的实际路径范围，人工查 diff 和语义约束，尤其高风险 hunks。
+2. `corral-report "$base" "$candidate" "$impl_report" [其它必要报告...]` 查所列报告头/SHA/格式/PASS；人工查证据、实际命令结果和风险。不能用 idle/done、旧 SHA 的 PASS、猜测或伪造头替代验收。Reviewer 若不能写报告，原样 hc read 回收，不放宽沙箱。
+3. P0/P1 修复，P2 记录。修理由 implementer 完成，候选变化重验受影响证据，最多三轮，余下阻断交 Lead。
+4. 在目标 integration checkout 执行 `corral-ff --ref "$integration_ref" "$expected_old" "$candidate"`（核对当前目标 ref 与完整旧 SHA），保留未跟踪/ignored 内容。碰撞/拒绝停下报告；不能强推、reset、重试或绕 guard。单票按项目自测底线及合成预览验收，不默认每票构建交付版。
+5. 批末固定最终 tip：核查全部票据范围，做一道独立跨厂商审查和一次项目完整测试/构建。
+   - **全量复用条件**（四项同时满足且验收要求未变才可不重跑）：同一固定候选、同命令/配置/工具链、无脏源码、日志可查；普通 `worktree@HEAD` 不算固定候选证明。
+   - **合入与构建**：PASS 后在目标 `main` checkout 用 `corral-ff --ref main "$expected_old" "$candidate"` 自动合入（用户可随时叫停）；只做项目要求的交付/dev build-only，告知用户如何试用，不自动启动真实 App。
+6. 合入后清理本批并提交简短验收总结（产品候选 SHA、变更、实际证明、剩余风险、清理一行）。后续只改记录的 commit 不冒充同一产品候选。
+
+报告前两行严格为：
+```text
+candidate=<full-sha> verdict=PASS
+base=<full-sha>
+```
+失败用 BLOCK；正文依次为非空 `## What changed`、`## How it is proven`、`## Remaining risk`。记录改动路径、实际 argv/退出码/证据与绝对路径、实际 model/effort（不可观察写 unknown，启动配置另列）。reviewer 标 P0/P1/P2、文件:行、条款、触发和证据类型。区分静态、模拟、真实运行；未验证的实机行为明确说明。报告最后终端给一行结论。
+
+## 用户汇报、清理、交接
+
+- **汇报顺序**：① 待你决策（抄 `STATE.md` 未决项）② 改了什么、怎么试、截图/可视化指针 ③ 技术证据 ④ 最后一行列还活着的 worker。
+- **清理顺序**：
+  - reviewer 报告收妥当轮即关闭临时终端；不关长期会话。
+  - `main` 合入后，确认报告/必要截图已收妥、资源不在用、工作区干净且 HEAD/分支已入主分支，再逐个执行 `corral-teardown --run-dir "$run" --task A [--attempt 2] [--main main]`（`--main` 指项目主分支，绝不是 integration）。
+  - `corral-teardown` 核对 JSON 中的项目、标签与 `created_ms`，仅用普通 `git worktree remove` / `branch -d`（绝不用 `--force` / `-D`）。
+  - 独占验证副本、构建目录或外部证据按本批清单人工回收；有未知占用或异常立即停下，不扩大清理范围。ignored 只清本任务生成物，不碰用户数据。
+  - 批末验收总结提交后，再人工删除整个 `<run-dir>`。
+- **进程与沙箱豁免**：
+  - dev server 在同一 exec 会话内启停（stdin stop / 信号 / 超时），不写 pidfile，不用 `ps` / `pgrep` / 跨会话 `kill` / `rm -f`；`hc kill/rm` 不保证清除 detached 进程。
+  - 非必要 helper 被拒时直接放弃并记入报告；`pack-refs` 拒绝在主命令成功、保护 ref 未变且工作区符合预期时仅记录；`mise` 跟踪配置写拒绝在工具已成功装载时继续使用已验证工具链。
+  - 必需操作、外部路径或需扩权的拒绝一律报 BLOCK 并附命令/输出，不重试、不绕沙箱。
+- **交接与长消息**：长消息写到 `messages/`，`hc send` 只发绝对路径并检查送达。`STATE.md` 人工维护，剩余约 25% 上下文时在安全 checkpoint 记录 refs、活跃任务/JSON、授权、待决/阻断与报告；新会话先对账，防重复派发。
+
+## 附录：小合同与 STATE.md 骨架
+
+```text
+Goal: ...
+Base: <full-sha>
+Allowed paths:
+- src/example/
+- tests/
+
+Acceptance: ...
+Report: /absolute/allowed/report.md
+```
+
+```text
+Batch / repo / base / integration_ref / run_dir / workflow_commit:
+Quota profile（启动档）:
+User authorizations（时间、原话、范围、来源）:
+Pending decisions（问题、建议、是否阻塞）:
+Progress（任务 JSON/报告指针、已接受候选、当前 refs、阻断）:
+```

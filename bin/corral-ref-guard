@@ -1,0 +1,51 @@
+#!/bin/bash
+# Shared implementation for installing/removing the exact reviewed hook.
+set -euo pipefail
+block() { echo "BLOCK: $*" >&2; exit 1; }
+
+ref_guard_installation() (
+    local action=$1
+    shift
+    [[ $# == 0 ]] || block "unexpected arguments"
+    local source root common hooks hook rc fingerprint tmp="" key
+    for key in GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_NAMESPACE \
+        GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES; do
+        [[ -z ${!key+x} ]] || block "repository environment override: $key"
+    done
+    root=$(git rev-parse --show-toplevel) || block "not a Git worktree"
+    grep -qxF 'agent-corral: enabled' "$root/docs/agents/workflow-profile.md" 2>/dev/null ||
+        grep -qxF 'agent-corral: enabled' "$root/docs/agents/orchestration.md" 2>/dev/null ||
+        block "agent-corral not enabled in this project"
+    source=$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve().parent.parent / "hooks/reference-transaction")' "${BASH_SOURCE[0]}")
+    [[ -f $source && ! -L $source && -x $source ]] || block "invalid source hook: $source"
+    common=$(git rev-parse --path-format=absolute --git-common-dir) || block "not a Git repository"
+    common=$(cd "$common" && pwd -P) || block "cannot resolve common Git directory"
+    rc=0
+    git config --get-all core.hooksPath >/dev/null || rc=$?
+    [[ $rc == 1 ]] || block "core.hooksPath configured or unreadable; ask the project owner to integrate the reviewed hook manually"
+    trap 'if [[ -n $tmp ]]; then rm -- "$tmp"; fi' EXIT
+    hooks=$common/hooks
+    hook=$hooks/reference-transaction
+    [[ ! -L $hooks && ( ! -e $hooks || -d $hooks ) ]] || block "invalid hooks directory: $hooks"
+    if [[ -e $hook || -L $hook ]]; then
+        [[ -f $hook && ! -L $hook && -x $hook ]] && cmp -s "$source" "$hook" ||
+            block "existing hook does not match reviewed executable: $hook"
+    elif [[ $action == uninstall ]]; then
+        block "hook missing: $hook"
+    else
+        mkdir -p "$hooks" || block "cannot create hooks directory"
+        tmp=$(mktemp "$hooks/.agent-corral-ref-guard.XXXXXX") || block "cannot create temporary hook"
+        cp "$source" "$tmp" && chmod 755 "$tmp" || block "cannot prepare hook"
+        # Atomic no-clobber publication; never overwrite an existing hook.
+        python3 -c 'import os, sys; os.link(sys.argv[1], sys.argv[2])' "$tmp" "$hook" ||
+            block "cannot publish hook"
+    fi
+    fingerprint=$(shasum -a 256 "$hook") || block "cannot fingerprint hook"
+    if [[ $action == uninstall ]]; then
+        rm -- "$hook" || block "cannot remove matching hook"
+    fi
+    printf 'PASS %s %s\nSHA256 %s\n' "$action" "$hook" "${fingerprint%% *}"
+)
+
+[[ $# == 1 && ( $1 == install || $1 == uninstall ) ]] || block "usage: corral-ref-guard install|uninstall"
+ref_guard_installation "$@"

@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+"""Remove only one recorded, merged task's resources."""
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args], text=True).strip()
+
+
+def write_json(path, data):
+    tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}")
+    content = json.dumps(data, indent=2) + "\n"
+    try:
+        with tmp.open("w", encoding="utf-8") as file:
+            file.write(content)
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def registered_worktrees():
+    paths = set()
+    for line in git("worktree", "list", "--porcelain").splitlines():
+        if line.startswith("worktree "):
+            paths.add(str(Path(line[9:]).resolve()))
+    return paths
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--run-dir", required=True)
+    p.add_argument("--task", required=True)
+    p.add_argument("--attempt", type=int, default=1)
+    p.add_argument("--main", default="main", help="project's main branch")
+    a = p.parse_args()
+    repo = Path(git("rev-parse", "--show-toplevel")).resolve()
+    if not any(f.is_file() and b"agent-corral: enabled" in f.read_bytes().split(b"\n")
+               for f in (repo / "docs/agents" / n for n in ("workflow-profile.md", "orchestration.md"))):
+        raise ValueError("agent-corral not enabled in this project")
+    if a.attempt < 1 or not re.fullmatch("[A-Za-z0-9_-][A-Za-z0-9_.-]*", a.task):
+        raise ValueError("invalid task or attempt")
+    meta = Path(a.run_dir).resolve() / "tasks" / f"{a.task}-{a.attempt}.json"
+    task = json.loads(meta.read_text())
+    if (task["repo"], task["task"], task["attempt"]) != (str(repo), a.task, a.attempt):
+        raise ValueError("task record does not belong to this project/task/attempt")
+    if task.get("torn_down_at"):
+        raise ValueError(f"task already torn down: {meta}")
+    wt, branch = task.get("worktree"), task.get("branch")
+    wt_removed = bool(task.get("worktree_removed"))
+    branch_removed = bool(task.get("branch_removed"))
+    term_removed = bool(task.get("terminal_removed"))
+    main_ref = a.main if a.main.startswith("refs/heads/") else "refs/heads/" + a.main
+    if main_ref.startswith("refs/heads/integration/"):
+        raise ValueError("--main must be the project's main branch, not integration")
+    if task.get("worktree_status") == "creating":
+        raise ValueError(f"worktree creation outcome unknown; reconcile manually: {meta}")
+    terminal = task.get("terminal")
+    if (task.get("launch_status") not in (None, "launched", "incomplete") or
+            not terminal or task.get("created_ms") is None):
+        raise ValueError(f"launch outcome unknown (reconcile with hc ls --all first): {meta}")
+    expected_hc = task.get("hc_env")
+    if expected_hc is not None:
+        actual_hc = {k: os.environ.get(k) for k in ("HC_SOCKET", "HC_SESSION")}
+        if actual_hc != expected_hc:
+            raise ValueError(f"hc session/socket mismatch: expected={expected_hc} actual={actual_hc}")
+
+    if wt and not wt_removed and task.get("worktree_removing"):
+        if not Path(wt).exists() and str(Path(wt).resolve()) not in registered_worktrees():
+            wt_removed = True
+            task["worktree_removed"] = True
+            task.pop("worktree_removing", None)
+            write_json(meta, task)
+
+    if branch and not branch_removed and task.get("branch_removing"):
+        if subprocess.run(["git", "show-ref", "--verify", "--quiet", "refs/heads/" + branch]).returncode:
+            branch_removed = True
+            task["branch_removed"] = True
+            task.pop("branch_removing", None)
+            write_json(meta, task)
+
+    def check_branch_deletable():
+        if not branch or branch_removed:
+            return
+        full_branch = "refs/heads/" + branch
+        if subprocess.run(["git", "show-ref", "--verify", "--quiet", full_branch]).returncode:
+            raise ValueError(f"recorded branch missing: {branch}")
+        if subprocess.run(["git", "merge-base", "--is-ancestor", full_branch, main_ref]).returncode:
+            raise ValueError(f"{full_branch} not merged into {main_ref}")
+        upstream = subprocess.run(["git", "rev-parse", "--verify", "--quiet", branch + "@{upstream}"],
+                                  capture_output=True, text=True)
+        merge_target = upstream.stdout.strip() if upstream.returncode == 0 else "HEAD"
+        if subprocess.run(["git", "merge-base", "--is-ancestor", full_branch, merge_target]).returncode:
+            raise ValueError(f"{full_branch} not merged into {merge_target} required by git branch -d; switch checkout to {a.main}")
+
+    def check_worktree():
+        if not Path(wt).is_dir() or Path(git("-C", wt, "rev-parse", "--show-toplevel")).resolve() != Path(wt).resolve():
+            raise ValueError(f"recorded worktree missing: {wt}")
+        if git("-C", wt, "rev-parse", "--path-format=absolute", "--git-common-dir") != git("rev-parse", "--path-format=absolute", "--git-common-dir"):
+            raise ValueError(f"worktree belongs to another repository: {wt}")
+        if git("-C", wt, "status", "--porcelain", "--untracked-files=all", "--ignored=matching"):
+            raise ValueError(f"dirty worktree (modified/untracked/ignored): {wt}")
+        head = git("-C", wt, "rev-parse", "HEAD")
+        if branch and git("-C", wt, "symbolic-ref", "HEAD") != "refs/heads/" + branch:
+            raise ValueError(f"worktree branch changed: {wt}")
+        if subprocess.run(["git", "merge-base", "--is-ancestor", head, main_ref]).returncode:
+            raise ValueError(f"{head} not merged into {main_ref}")
+        check_branch_deletable()
+
+    if wt and not wt_removed:
+        check_worktree()
+    else:
+        if wt and Path(wt).exists():
+            raise ValueError(f"worktree marked removed but still exists: {wt}")
+        check_branch_deletable()
+
+    if not term_removed:
+        result = subprocess.run(["hc", "get", "--json", terminal], capture_output=True, text=True)
+        if result.returncode == 3:  # hc's documented not_found exit code
+            print(f"terminal not found: {terminal}")
+        elif result.returncode:
+            raise ValueError(f"hc get {terminal} exit={result.returncode}: {result.stderr or result.stdout}")
+        else:
+            info = json.loads(result.stdout)
+            if (info["created_ms"] != task["created_ms"] or
+                    any(info["labels"].get("corral." + k) != str(task[k]) for k in ("repo", "batch", "task", "attempt"))):
+                raise ValueError(f"terminal identity mismatch: {terminal}")
+            if info.get("state") != "finished":
+                subprocess.run(["hc", "kill", terminal], check=True)
+            subprocess.run(["hc", "rm", terminal], check=True)
+            task["terminal_removed"] = True
+            write_json(meta, task)
+
+    if wt and not wt_removed:
+        check_worktree()  # The worker could have committed before it stopped.
+        task["worktree_removing"] = True
+        write_json(meta, task)
+        git("worktree", "remove", wt)
+        task["worktree_removed"] = True
+        task.pop("worktree_removing", None)
+        write_json(meta, task)
+
+    if branch and not branch_removed:
+        check_branch_deletable()
+        task["branch_removing"] = True
+        write_json(meta, task)
+        git("branch", "-d", "--", branch)
+        task["branch_removed"] = True
+        task.pop("branch_removing", None)
+        write_json(meta, task)
+
+    task["torn_down_at"] = datetime.now(timezone.utc).isoformat()
+    write_json(meta, task)
+    print(f"PASS teardown {meta}")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
+        print(f"BLOCK teardown: {error}", file=sys.stderr)
+        sys.exit(1)

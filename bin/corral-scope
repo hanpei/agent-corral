@@ -1,0 +1,89 @@
+#!/bin/bash
+# Check the final committed diff against the caller's current contract file.
+set -euo pipefail
+exec python3 - "$@" <<'PY'
+import os
+import re
+import subprocess
+import sys
+
+
+class Block(Exception):
+    pass
+
+
+def require(condition, message):
+    if not condition:
+        raise Block(message)
+
+
+env = dict(os.environ, GIT_NO_REPLACE_OBJECTS="1", GIT_OPTIONAL_LOCKS="0")
+
+
+def git(*args):
+    result = subprocess.run(["git", *args], env=env, capture_output=True)
+    require(result.returncode == 0,
+            f"git {args[0]} exit={result.returncode}: {os.fsdecode(result.stderr).strip()}")
+    return result.stdout
+
+
+def canonical_path(path):
+    return (
+        path and path == path.strip()
+        and all(part not in ("", ".", "..") for part in path.rstrip("/").split("/"))
+        and not path.endswith("//")
+        and all(c.isprintable() and c not in r"\:*?[]{}()+|^$`" for c in path)
+    )
+
+
+def allowed_paths(content):
+    lines = content.decode("utf-8").replace("\r\n", "\n").split("\n")
+    starts = [i for i, line in enumerate(lines) if line == "Allowed paths:"]
+    require(len(starts) == 1, "expected one Allowed paths: block")
+    paths = []
+    for line in lines[starts[0] + 1:]:
+        if not line:
+            break
+        require(line.startswith("- "), "invalid Allowed paths list item")
+        path = line[2:]
+        require(canonical_path(path), f"invalid allowed path: {path!r}")
+        require(path not in paths, f"duplicate allowed path: {path!r}")
+        paths.append(path)
+    require(paths, "empty Allowed paths block")
+    return [p.encode("utf-8") for p in paths]
+
+
+def matching(path, allowed):
+    return any(path.startswith(p) if p.endswith(b"/") else path == p for p in allowed)
+
+
+def main():
+    if len(sys.argv) == 3 and sys.argv[1] == "--check-contract":
+        with open(sys.argv[2], "rb") as contract:
+            allowed_paths(contract.read())
+        print("PASS scope contract")
+        return
+    require(len(sys.argv) == 4, "usage: corral-scope <ticket> <base> <candidate> | --check-contract <ticket>")
+    ticket, base, candidate = sys.argv[1:]
+    for sha in (base, candidate):
+        require(re.fullmatch(r"[0-9a-f]{40}", sha), f"expected full commit ID: {sha!r}")
+        require(git("rev-parse", "--verify", "--end-of-options", sha + "^{commit}") == sha.encode() + b"\n",
+                f"not exact commit ID: {sha!r}")
+    git("merge-base", "--is-ancestor", base, candidate)
+    with open(ticket, "rb") as contract:
+        allowed = allowed_paths(contract.read())
+    changed = git("diff", "--name-only", "-z", "--no-renames", "--no-ext-diff",
+                  "--no-textconv", "--ignore-submodules=none", "--no-relative",
+                  base, candidate, "--").split(b"\0")
+    for path in changed:
+        if path:
+            require(matching(path, allowed), f"out of scope: {os.fsdecode(path)!r}")
+    print("PASS scope")
+
+
+try:
+    main()
+except (Block, OSError, UnicodeError) as error:
+    print(f"BLOCK scope: {error}", file=sys.stderr)
+    sys.exit(1)
+PY

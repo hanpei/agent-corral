@@ -1,0 +1,190 @@
+#!/bin/bash
+# Exact-old fast-forward of the current checkout, preserving untracked inputs.
+set -euo pipefail
+exec python3 - "$@" <<'PY'
+import os
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+class Block(Exception):
+    pass
+
+def require(condition, message):
+    if not condition:
+        raise Block(message)
+
+# Avoid optional index writes during preflight.
+env = os.environ.copy()
+env["GIT_OPTIONAL_LOCKS"] = "0"
+for key in list(env):
+    if key.startswith("AGENT_CORRAL_GUARD_"):
+        del env[key]
+
+def git(*args, allowed=(0,)):
+    p = subprocess.run(["git", *args], env=env,
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if p.returncode not in allowed:
+        raise Block(f"git {args[0]} exit={p.returncode}: {os.fsdecode(p.stderr).strip()}")
+    return p
+
+def value(*args, **kwargs):
+    return os.fsdecode(git(*args, **kwargs).stdout).rstrip("\n")
+
+def parents(path):
+    parts = path.split(b"/")
+    return [b"/".join(parts[:i]) for i in range(1, len(parts))]
+
+def lstat(path):
+    try:
+        return os.lstat(path)
+    except FileNotFoundError:
+        return None
+
+def actual_path(root, relative):
+    """Resolve unique on-disk entry names for relative without following symlinks."""
+    cur = root
+    parts = relative.split(b"/")
+    resolved = []
+    for idx, part in enumerate(parts):
+        target = os.path.join(cur, part)
+        info = lstat(target)
+        if info is None:
+            return None
+        exact = None
+        same_inode = []
+        with os.scandir(cur) as entries:
+            for entry in entries:
+                if entry.name == part:
+                    exact = entry.name
+                    break
+                st = entry.stat(follow_symlinks=False)
+                if (st.st_dev, st.st_ino) == (info.st_dev, info.st_ino):
+                    same_inode.append(entry.name)
+        if exact is not None:
+            name = exact
+        elif len(same_inode) == 1:
+            name = same_inode[0]
+        else:
+            return None
+        resolved.append(name)
+        cur = os.path.join(cur, name)
+        if idx + 1 < len(parts) and not stat.S_ISDIR(info.st_mode):
+            return None
+    return b"/".join(resolved)
+
+def collision(path):
+    raise Block(f"untracked path collision: {os.fsdecode(path)!r}")
+
+def check_collisions(root, old, new):
+    changed = [p for p in git("diff", "--name-only", "-z", "--no-renames",
+                              "--diff-filter=AMT", old, new).stdout.split(b"\0") if p]
+    deleted_paths = set(git("diff", "--name-only", "-z", "--no-renames",
+                            "--diff-filter=D", old, new).stdout.split(b"\0")) - {b""}
+    old_paths = set(git("ls-files", "--cached", "-z").stdout.split(b"\0")) - {b""}
+    kept_old_paths = old_paths - deleted_paths
+    old_dirs = {parent for path in old_paths for parent in parents(path)}
+    claimed_deleted = set()
+    root = os.fsencode(root)
+
+    # Git's untracked list includes ignored inputs without --exclude-standard.
+    # Scope the scan to changed leaves, not unrelated ignored build directories.
+    for start in range(0, len(changed), 64):
+        paths = changed[start:start + 64]
+        others = git("--literal-pathspecs", "ls-files", "--others", "-z", "--", *paths).stdout
+        if others:
+            collision(others.split(b"\0")[0])
+
+    def check_replaced_directory(relative):
+        # A tracked directory can contain untracked or empty directories. Do
+        # not recurse through symlinks, and do not scan unrelated siblings.
+        with os.scandir(os.path.join(root, relative)) as entries:
+            for entry in entries:
+                path = relative + b"/" + entry.name
+                if entry.is_dir(follow_symlinks=False):
+                    if path not in old_dirs:
+                        collision(path)
+                    check_replaced_directory(path)
+                elif path not in old_paths:
+                    collision(path)
+
+    for path in changed:
+        # Don't follow even a tracked symlink which the candidate replaces.
+        for parent in parents(path):
+            absolute = os.path.join(root, parent)
+            info = lstat(absolute)
+            if info is None:
+                break
+            if not stat.S_ISDIR(info.st_mode):
+                on_disk = actual_path(root, parent)
+                if on_disk not in deleted_paths:
+                    collision(parent)
+                break
+            if os.path.lexists(os.path.join(absolute, b".git")):
+                collision(parent)
+        else:
+            absolute = os.path.join(root, path)
+            info = lstat(absolute)
+            if info is None or path in old_paths:
+                continue
+            on_disk = actual_path(root, path)
+            if on_disk in deleted_paths and on_disk not in claimed_deleted:
+                claimed_deleted.add(on_disk)
+                continue
+            if on_disk in old_dirs and stat.S_ISDIR(info.st_mode):
+                if on_disk != path and any(p.startswith(on_disk + b"/") for p in kept_old_paths):
+                    collision(path)
+                check_replaced_directory(on_disk)
+            else:
+                # Includes empty dirs, case-colliding candidate paths and actual
+                # filesystem aliases, which raw Git path lists alone can miss.
+                collision(path)
+
+def main():
+    args = sys.argv[1:]
+    expected_ref = None
+    if len(args) >= 2 and args[0] == "--ref":
+        expected_ref = args[1]
+        args = args[2:]
+    require(len(args) == 2, "usage: corral-ff [--ref <expected-ref>] <expected-old-full-sha> <candidate>")
+    expected, candidate = args
+    if expected_ref is not None:
+        require(expected_ref and not expected_ref.startswith("-"), f"invalid --ref: {expected_ref!r}")
+        expected_ref = expected_ref if expected_ref.startswith("refs/") else "refs/heads/" + expected_ref
+    root = value("rev-parse", "--show-toplevel")
+    os.chdir(root)
+    require(any(p.is_file() and b"agent-corral: enabled" in p.read_bytes().split(b"\n")
+                for p in map(Path, ("docs/agents/workflow-profile.md", "docs/agents/orchestration.md"))),
+            "agent-corral not enabled in this project")
+    def current_ref():
+        ref = value("symbolic-ref", "-q", "HEAD", allowed=(0, 1))
+        if expected_ref is not None:
+            require(ref == expected_ref, f"target ref mismatch: expected={expected_ref} actual={ref or '(detached)'}")
+        return ref
+    current_ref()
+    actual = value("rev-parse", "--verify", "HEAD")
+    # HEAD is a full commit ID; equality rejects abbreviations and moving refs.
+    require(expected == actual, f"expected-old mismatch: expected={expected} actual={actual}")
+    candidate = value("rev-parse", "--verify", "--end-of-options", candidate + "^{commit}")
+    check_collisions(root, expected, candidate)
+    require(value("rev-parse", "--verify", "HEAD") == expected, "expected-old mismatch before merge")
+    ref = current_ref()
+    authorized = env | {
+        "AGENT_CORRAL_GUARD_REF": ref,
+        "AGENT_CORRAL_GUARD_OLD": expected,
+        "AGENT_CORRAL_GUARD_NEW": candidate,
+    }
+    result = subprocess.run(["git", "merge", "--ff-only", "--no-overwrite-ignore",
+                             "--no-autostash", candidate], env=authorized)
+    require(result.returncode == 0, f"Git FF failed: exit={result.returncode}")
+    actual = value("rev-parse", "--verify", "HEAD")
+    require(actual == candidate, f"HEAD did not reach candidate: expected={candidate} actual={actual}")
+    print("PASS ff", flush=True)
+
+try:
+    main()
+except (Block, OSError, KeyboardInterrupt) as error:
+    print(f"BLOCK: {error}; check git status", file=sys.stderr)
+    sys.exit(1)
+PY
