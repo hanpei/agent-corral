@@ -10,19 +10,21 @@
 
 ### 1. 从独立稳定副本安装
 
-不要从开发主仓或任务 worktree 安装，避免开发中改动立刻影响运行中的工具与规则。另行克隆到长期位置，检出已验证提交后运行：
+不要从开发主仓或任务 worktree 安装，否则开发中的改动会立刻影响正在使用的工具与规则。另外克隆一份到长期保留的位置，从那里安装：
 
 ```sh
+git clone https://github.com/hanpei/agent-corral.git ~/.local/share/agent-corral
+cd ~/.local/share/agent-corral
 ./install.sh
 ```
 
-仅把 `bin/corral-*` 软链到 `~/.local/bin/`，不碰 dotfiles、全局规则、Herdr 模板或 Git 配置；已有非指向本副本的条目直接 `BLOCK`，不覆盖。
+`install.sh` 只把 `bin/corral-*` 软链到 `~/.local/bin/`，不碰 dotfiles、全局规则、Herdr 模板或 Git 配置；已有同名条目指向别处时直接 `BLOCK`，不覆盖。
 
 ### 2. 接入项目（三步）
 
 写入型命令仅对**显式接入**的项目生效，未接入一律拒绝。首次接入前，先在项目主仓打开将使用的 Agent，由用户确认目录信任。
 
-1. 复制 [`templates/project-profile.md`](templates/project-profile.md) 到 `docs/agents/workflow-profile.md`（或复用 `docs/agents/orchestration.md`），保留首行 `agent-corral: enabled`；在 `AGENTS.md` 条件引用稳定副本的 `workflow.md` 与本地 profile，提交基线。
+1. 复制 [`templates/project-profile.md`](templates/project-profile.md) 到 `docs/agents/workflow-profile.md`（或复用 `docs/agents/orchestration.md`），保留首行 `agent-corral: enabled`；在 `AGENTS.md` 中写明：仅当用户明确要求 Herdr 编排时，才读取稳定副本的 `workflow.md`（绝对路径）和本项目 profile；然后提交这些改动。
 2. 经授权在项目根目录执行 `corral-ref-guard install`。Hook 仅防 linked worktree 误动 `main` 与 `integration/*`，不影响主 checkout；**它是防误操作护栏，不是安全边界**，不覆盖外部 hook，不绕过 `core.hooksPath`。
 3. 用一个小 ticket 试跑派发、核验、快进与清理链路。
 
@@ -67,12 +69,12 @@ worker 报告可先写入沙箱已授权写根，再由 Orchestrator 归档到 `
 - **更新稳定副本**：所有接入项目均无活跃批次时更新到已验证提交（每批在 `STATE.md` 记该 SHA）；若新增 `corral-*` 命令，重跑 `./install.sh`。
 - **Hook 有变**：先用旧版在各接入项目 `corral-ref-guard uninstall`，再更新稳定副本，最后 `corral-ref-guard install`。
 - **更换安装位置**：确认并只删 `~/.local/bin/` 下指向旧位置的 `corral-*` 软链（不删其他文件），再从新副本跑 `./install.sh`。
-- **首消息未启动**：`sent=false` 读终端确认未到达；`sent=true` 且 `started=false`（信任对话框只是可能原因，并非已证实）读终端确认未启动。解除阻碍后只补发一次原消息并核实，不重派。
-- **退出接入**：经授权先执行 `corral-ref-guard uninstall` 卸匹配 hook，再撤接入声明。
+- **首消息未启动**：`sent=false` 读终端确认未到达；`sent=true` 且 `started=false`（信任对话框只是可能原因，并非已证实）读终端确认未启动。解除阻碍后，只补发一次原消息并核实，不要重新派发 worker。
+- **退出接入**：经授权先执行 `corral-ref-guard uninstall` 卸载 hook，再移除接入声明。
 
 ## 运行测试
 
-在临时目录用隔离 Git 仓与 mock `hc` 运行，不启真实 worker，不改当前仓库：
+在临时目录用隔离 Git 仓与 mock `hc` 运行，不启动真实 worker，也不修改当前仓库：
 
 ```sh
 for t in tests/test-*.sh; do "$t" || exit 1; done

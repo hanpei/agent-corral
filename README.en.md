@@ -10,9 +10,11 @@ A lightweight multi-agent workflow spec and Git/CLI guardrail toolkit for solo l
 
 ### 1. Install from a Stable Clone
 
-Do not install from your dev checkout or a task worktree—edits there immediately affect running tools and rules. Clone to a separate long-lived path, check out a verified commit, and run:
+Do not install from your dev checkout or a task worktree—edits there immediately affect running tools and rules. Clone a separate copy to a long-lived path and install from there:
 
 ```sh
+git clone https://github.com/hanpei/agent-corral.git ~/.local/share/agent-corral
+cd ~/.local/share/agent-corral
 ./install.sh
 ```
 
@@ -22,7 +24,7 @@ Do not install from your dev checkout or a task worktree—edits there immediate
 
 Mutating commands require explicit opt-in and refuse to run otherwise. Before first use, open the target repo's main checkout with each agent so the user can confirm folder trust.
 
-1. Copy [`templates/project-profile.md`](templates/project-profile.md) to `docs/agents/workflow-profile.md` (or reuse `docs/agents/orchestration.md`), keeping `agent-corral: enabled` on line 1; reference the stable clone's `workflow.md` and local profile conditionally in `AGENTS.md`, and commit to baseline.
+1. Copy [`templates/project-profile.md`](templates/project-profile.md) to `docs/agents/workflow-profile.md` (or reuse `docs/agents/orchestration.md`), keeping `agent-corral: enabled` on line 1; in `AGENTS.md`, tell agents to read the stable clone's `workflow.md` (absolute path) and the project profile only when the user explicitly asks for Herdr orchestration; then commit these changes.
 2. With authorization, run `corral-ref-guard install` from the repo root. The hook blocks linked worktrees from moving `main` or `integration/*` while leaving the primary checkout unaffected; **it is an accident guard, not a security boundary**, never overwriting external hooks or bypassing `core.hooksPath`.
 3. Smoke-test spawn, checks, fast-forward merge, and teardown with one small ticket.
 
