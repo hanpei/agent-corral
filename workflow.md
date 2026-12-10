@@ -31,7 +31,7 @@
 
 ## 派发
 
-批次冻结 base 与目标 ref；默认使用 integration，单票且无需多票拼接时可直接合入 main（见验收与合入）。只派未阻塞的票。默认仓库外 `<worktrees>/<repo>/_runs/<batch>/`，人工准备 STATE.md、reports/、messages/；scripts 写 tasks/*.json。共享资源（例如真实 UI）按项目授权独占。
+批次冻结 base 与目标 ref；默认使用 integration，单票且无需多票拼接时可直接合入 main（见验收与合入）。只派未阻塞的票。默认仓库外 `<worktrees>/<repo>/_runs/<batch>/`，人工准备 STATE.md、contracts/、reports/、messages/；scripts 写 tasks/*.json。共享资源（例如真实 UI）按项目授权独占。
 从接入项目中执行（同一 checkout 用于后续 teardown；典型是项目 root checkout）：
 ```sh
 corral-spawn --run-dir "$run" --batch "$batch" --task A --contract "$ticket" \
@@ -41,7 +41,7 @@ corral-spawn --run-dir "$run" --batch "$batch" --task A --contract "$ticket" \
 创建工作树后立刻登记，hc 返回即记录 terminal、created_ms、argv、launch_config（启动值，不是观察到的运行值）。同一 task/attempt 不重复派发；部分失败保留资源记录，先对账（hc ls --all、git worktree list），再决定是否恢复或新的 attempt。
 - **Herdr 约定**：显式传 `--bg --json --cwd --parent --outlive-parent --no-notify`，保持正确 socket；启动模板由本地环境管理，不纳入项目版本库；启动 Codex 必须带 `--no-daemon`。
 - **异常与等待**：首消息 `sent=false` 或 `started=false` 先读终端，分别确认消息未到达或任务未启动，并确认阻碍已解除后，按 README 仅补发一次，不自动确认信任、不重复派发；超时不是失败。按 `hc --skill` 用 `wait/get/read`，不盲目轮询。用户中断或权限拒绝不重派，其他可恢复中断最多重派一次。
-- **并发与 rebase**：实现票默认串行；仅当允许路径不相交、无逻辑依赖且均为低风险票时，Orchestrator 可并行派发（建议最多 2 票）。合入仍逐票 `corral-ff`：先完成先合入，后完成票由 Orchestrator 在其 worktree 中 `rebase` 到最新 `integration` tip（用 `git range-diff` 核对补丁），在新 SHA 上重跑自测、`corral-scope` 与 `corral-report` 后再 `corral-ff`（旧 PASS 作废）。单票跳过 integration 时，在合入前检查 main 是否前移；若已前移，按同样规则 rebase 到最新 main tip，并对新 SHA 重新完成批末验收。遇 rebase 冲突或重测失败，Orchestrator 不手解代码，退回原 worker 在新 tip 上处理。
+- **并发与 rebase**：实现票默认串行；仅当允许路径不相交、无逻辑依赖且均为低风险票时，Orchestrator 可并行派发（建议最多 2 票）。合入仍逐票 `corral-ff`：先完成先合入，后完成票由 Orchestrator 在其 worktree 中 `rebase` 到最新 `integration` tip（用 `git range-diff` 核对补丁），并把合同与报告的 base 更新为该 tip，在新 SHA 上重跑自测、`corral-scope` 与 `corral-report` 后再 `corral-ff`（旧 PASS 作废）。单票跳过 integration 时，在合入前检查 main 是否前移；若已前移，按同样规则 rebase 到最新 main tip，并对新 SHA 重新完成批末验收。遇 rebase 冲突或重测失败，Orchestrator 不手解代码，退回原 worker 在新 tip 上处理。
 
 ## 验收与合入
 
@@ -72,6 +72,7 @@ base=<full-sha>
   - reviewer 报告收妥当轮即关闭临时终端；不关长期会话。
   - `main` 合入后，确认报告/必要截图已收妥、资源不在用、工作区干净且 HEAD/分支已入主分支，再逐个执行 `corral-teardown --run-dir "$run" --task A [--attempt 2] [--main main]`（`--main` 指项目主分支，绝不是 integration）。
   - `corral-teardown` 核对 JSON 中的项目、标签与 `created_ms`，仅用普通 `git worktree remove` / `branch -d`（绝不用 `--force` / `-D`）。
+  - 若用过 integration：确认已合入主分支、worktree 干净且无人使用后，依次执行 `git worktree remove` 与 `git branch -d integration/<batch>`；`corral-teardown` 不处理它们。
   - 独占验证副本、构建目录或外部证据按本批清单人工回收；有未知占用或异常立即停下，不扩大清理范围。ignored 只清本任务生成物，不碰用户数据。
   - 批末验收总结及证据收妥后，需长期保留的资料先移入仓外 `_notes/`，其余随整个 `<run-dir>` 人工删除；不清理 `_notes/`。
 - **进程与沙箱豁免**：
