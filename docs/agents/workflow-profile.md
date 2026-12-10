@@ -10,7 +10,8 @@ agent-corral: enabled
 - run 目录：`<worktrees>/agent-corral/_runs/<batch>/`
 - 单票自测命令（在任务 worktree 根目录）：
   ```sh
-  bash -n install.sh hooks/reference-transaction bin/corral-ref-guard bin/corral-ff bin/corral-report bin/corral-scope
+  for f in install.sh hooks/reference-transaction bin/corral-ref-guard bin/corral-report bin/corral-scope; do bash -n "$f" || exit 1; done
+  python3 -c 'from pathlib import Path; compile(Path("bin/corral-ff").read_bytes(), "bin/corral-ff", "exec")' || exit 1
   for t in tests/test-*.sh; do "$t" || exit 1; done
   ```
 - 固定候选完整验证入口：同上，在固定候选的干净 checkout 中运行。

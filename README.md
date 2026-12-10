@@ -29,9 +29,9 @@
 ./install.sh
 ```
 
-脚本会将 `bin/corral-*` 软链到 `~/.local/bin/`。若目标路径已存在非指向本仓的文件，脚本会直接 `BLOCK` 退出，不会覆盖。
+脚本会将 `bin/corral-*` 软链到 `~/.local/bin/`。若目标路径已存在非指向该副本的文件，脚本会直接 `BLOCK` 退出，不会覆盖。曾从别处安装的，先确认并移除指向旧位置的 `corral-*` 软链，再安装；不要删除其他文件。
 
-> 所有接入项目均无活跃批次时，才将稳定副本更新到已验证的提交；每批在 `STATE.md` 记录该副本的 commit SHA。若 hook 有变，须先用旧版在各接入项目卸载匹配的 hook（`corral-ref-guard uninstall`），再更新稳定副本，最后重新安装 hook（`corral-ref-guard install`）。CLI 软链仍指向原稳定副本，无需切换到开发仓。
+> 所有接入项目均无活跃批次时，才将稳定副本更新到已验证的提交；每批在 `STATE.md` 记录该副本的 commit SHA。若 hook 有变，须先用旧版在各接入项目卸载匹配的 hook（`corral-ref-guard uninstall`），再更新稳定副本，最后重新安装 hook（`corral-ref-guard install`）。CLI 软链仍指向原稳定副本，无需切换到开发仓；若更新新增了 `corral-*` 命令，在稳定副本重跑 `./install.sh`。
 
 ### 2. 项目接入（三步）
 
@@ -48,7 +48,7 @@
    ```
    Hook 仅防止 linked worktree 误移动 `main` 与 `integration/*`，不影响主 checkout 的正常 Git 操作（注意：它是防误操作护栏，不是安全权限边界）。
 3. **小票试跑**
-   用一个小型 ticket 验证派发、范围/报告核验、快进合入与清理链路。若任务记录中的首消息为 `sent=true` 但 `started=false`，信任对话框可能是原因，并非已证实。先读取原终端，核实是否已经启动；若确认未启动且信任等阻碍已解决，只向该终端补发一次原消息并核实状态，不再重复派发 worker。
+   用一个小型 ticket 验证派发、范围/报告核验、快进合入与清理链路。若首消息记录为 `sent=false`，先读取原终端，确认消息未到达；若为 `sent=true` 但 `started=false`，信任对话框可能是原因，并非已证实，先读取原终端确认任务未启动。确认对应状态且阻碍已解除后，只向该终端补发一次原消息并核实状态，不再重复派发 worker。
 
 **退出接入**：经授权先在项目根目录执行 `corral-ref-guard uninstall` 卸载匹配的 hook，再移除项目中的接入声明。
 
@@ -95,8 +95,9 @@ agent-corral/
 
 ```text
 <worktrees>/<repo>/                   # 普通目录，长期保留
+├── _notes/                           # 普通目录，长期私有资料，永不随批次清理
 ├── _runs/                            # 普通目录，长期保留
-│   └── <batch>/                      # 普通目录，批末按留档要求保留或删除
+│   └── <batch>/                      # 普通目录，批末删除
 │       ├── STATE.md                  # 批次台账
 │       ├── contracts/                # 合同
 │       ├── messages/                 # 交接消息
@@ -106,7 +107,7 @@ agent-corral/
 └── task/<batch>-<id>-<attempt>/      # git worktree add 创建，批末回收
 ```
 
-普通目录由调度人准备（CLI 自动创建任务记录目录）；worker 的报告可能先写入其获授权的其他写根，再归档到 reports/。任务与集成 worktree 均须在合入主分支、确认干净且无人使用后，通过 Git 正常回收，不直接删除目录。开发主仓和独立稳定副本长期保留，不属于批次清理范围。
+普通目录由调度人准备（CLI 自动创建任务记录目录）；worker 的报告可能先写入其获授权的其他写根，再归档到 reports/。任务与集成 worktree 均须在合入主分支、确认干净且无人使用后，通过 Git 正常回收，不直接删除目录。批末将需长期保留的资料先移入 `_notes/`，其余随 run 目录删除。开发主仓、独立稳定副本和 `_notes/` 长期保留，不属于批次清理范围。
 
 ## 运行测试
 
