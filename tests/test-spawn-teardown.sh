@@ -222,8 +222,19 @@ assert not Path(b["worktree"]).exists()
 data = state()
 data["sent"] = True
 change_state(data)
+# A read-only worker may only start in a checkout of this repository.
+before = actions()
+plain = root / "plain dir"
+plain.mkdir()
+foreign = root / "foreign repo"
+git(root, "init", "-q", "--template=", str(foreign))
+for directory in (plain, foreign):
+    spawn("stray", "--no-worktree", "--worktree", directory, commit=candidate,
+          ok=False, contains="not a checkout of this repository")
+assert actions() == before and not (run / "tasks/stray-1.json").exists()
+
 isolated = root / "exclusive verifier"
-isolated.mkdir()
+git(repo, "worktree", "add", "-q", "--detach", str(isolated), candidate)
 (isolated / "evidence").write_text("retain\n")
 spawn("review", "--no-worktree", "--worktree", isolated, "--message", "review candidate",
       commit=candidate, contains="PASS spawn")

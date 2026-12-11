@@ -20,6 +20,25 @@ This has your agent download and run code from this repo, so feel free to read [
 
 To install manually, follow the same `INSTALL.md`.
 
+## Start a Batch
+
+Open two long-lived sessions in an opted-in project; you only talk to the Lead:
+
+1. **Orchestrator**: It creates worktrees and merges branches, so besides the project folder it needs write access to the external workspace and `.git`. With Codex, for example, run this from the project root:
+
+   ```sh
+   worktrees=/path/to/worktrees/my-project   # the worktree root in your profile
+   mkdir -p "$worktrees"
+   codex --no-daemon --add-dir "$worktrees" --add-dir "$PWD/.git"
+   ```
+
+2. **Lead**: Open another agent in the same project and send it your request with the Orchestrator's terminal address (see `hc ls --table`):
+
+   ```text
+   Use Herdr orchestration to do this: <request>. You are the Lead; the Orchestrator's terminal is <address>.
+   Agree on scope and acceptance criteria with me first. Once I approve, send the work to the Orchestrator and tell it to read agent-corral's workflow.md and this project's profile first, pass its own terminal address as --parent when spawning workers, and report to you with hc send when it finishes or gets stuck.
+   ```
+
 ## Roles at a Glance
 
 | Role | Responsibility |

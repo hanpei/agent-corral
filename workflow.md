@@ -13,7 +13,7 @@
   - 经用户确认可直接提交纯文档/流程变更（不触及产品代码与在途票）；产品清理完成后向用户汇报并直接提交简短验收总结，不再另开记录 worker。
   - 不拆技术票、不选 worker 档位、不派 worker、不写应用代码、不代判验收 PASS。
 - **Orchestrator**（调度人）
-  - 负责把批准的需求拆票、编写每票合同、按复杂度选择 worker 档位，并完成派发、核对报告/证据、验收、FF 与清理。
+  - 负责把批准的需求拆票、编写每票合同、按复杂度选择 worker 档位，并完成派发、核对报告/证据、验收、FF 与清理；不写应用代码。
   - 不改需求和范围；遇范围扩张、数据丢失风险/新增依赖、风险接受、权限拒绝、例外清理或用户待决事项均退回 Lead，不直接向用户另行要决定。
   - 授权批次持续到 `main` 合入、项目交付构建与清理，除非阻断或用户叫停；不 push，全局配置/dotfiles 变更须另出精确 diff 获批。
 - **Worker**（implementer / reviewer / verifier）
@@ -37,10 +37,10 @@
 corral-spawn --run-dir "$run" --batch "$batch" --task A --contract "$ticket" \
   --template "$template" --parent "$parent" --base "$base" --branch "$branch"
 ```
-默认 attempt=1、branch=task/<batch>-<task>-<attempt>、worktree=<run-dir>/../../<branch>，也可显式 --worktree。reviewer 或 verifier 可用 --no-worktree，--worktree 指定已准备的独占 cwd（不由该脚本创建/删除）；核对固定 SHA，不从正在编辑的 checkout 推断证据。
+默认 attempt=1、branch=task/<batch>-<task>-<attempt>、worktree=<run-dir>/../../<branch>，也可显式 --worktree。reviewer 或 verifier 可用 --no-worktree，--worktree 指定候选所在的 worktree（不由该脚本创建/删除）：有 integration worktree 用它，单票用该任务的 worktree；必须属于本仓库，不新建空目录，否则 agent 会停在目录信任提示。启动前确认 implementer 已停工、HEAD 等于候选 SHA 且工作区干净，审查期间不改动、不回收；核对固定 SHA，不从正在编辑的 checkout 推断证据。
 创建工作树后立刻登记，hc 返回即记录 terminal、created_ms、argv、launch_config（启动值，不是观察到的运行值）。同一 task/attempt 不重复派发；部分失败保留资源记录，先对账（hc ls --all、git worktree list），再决定是否恢复或新的 attempt。
 - **Herdr 约定**：显式传 `--bg --json --cwd --parent --outlive-parent --no-notify`，保持正确 socket；启动模板由本地环境管理，不纳入项目版本库；启动 Codex 必须带 `--no-daemon`。
-- **异常与等待**：首消息 `sent=false` 或 `started=false` 先读终端，分别确认消息未到达或任务未启动，并确认阻碍已解除后，按 README 仅补发一次，不自动确认信任、不重复派发；超时不是失败。按 `hc --skill` 用 `wait/get/read`，不盲目轮询。用户中断或权限拒绝不重派，其他可恢复中断最多重派一次。
+- **异常与等待**：首消息 `sent=false` 或 `started=false` 先读终端，分别确认消息未到达或任务未启动，并确认阻碍已解除后，按 README 仅补发一次，不重复派发；信任或权限对话框不自动确认，交 Lead；超时不是失败。按 `hc --skill` 用 `wait/get/read`，不盲目轮询。用户中断或权限拒绝不重派，其他可恢复中断最多重派一次。
 - **并发与 rebase**：实现票默认串行；仅当允许路径不相交、无逻辑依赖且均为低风险票时，Orchestrator 可并行派发（建议最多 2 票）。合入仍逐票 `corral-ff`：先完成先合入，后完成票由 Orchestrator 在其 worktree 中 `rebase` 到最新 `integration` tip（用 `git range-diff` 核对补丁），并把合同与报告的 base 更新为该 tip，在新 SHA 上重跑自测、`corral-scope` 与 `corral-report` 后再 `corral-ff`（旧 PASS 作废）。单票跳过 integration 时，在合入前检查 main 是否前移；若已前移，按同样规则 rebase 到最新 main tip，并对新 SHA 重新完成批末验收。遇 rebase 冲突或重测失败，Orchestrator 不手解代码，退回原 worker 在新 tip 上处理。
 
 ## 验收与合入
@@ -48,7 +48,7 @@ corral-spawn --run-dir "$run" --batch "$batch" --task A --contract "$ticket" \
 所有 `corral-ff`（包括直接合入 main）均核对当前目标 ref 与完整旧 SHA，保留未跟踪/ignored 内容；碰撞/拒绝停下报告，不能强推、reset、重试或绕 guard。
 
 1. `corral-scope "$ticket" "$base" "$candidate"` 检查冻结提交的实际路径范围，人工查 diff 和语义约束，尤其高风险 hunks。
-2. `corral-report "$base" "$candidate" "$impl_report" [其它必要报告...]` 查所列报告头/SHA/格式/PASS；人工查证据、实际命令结果和风险。不能用 idle/done、旧 SHA 的 PASS、猜测或伪造头替代验收。Reviewer 若不能写报告，原样 hc read 回收，不放宽沙箱。
+2. `corral-report "$base" "$candidate" "$impl_report" [其它必要报告...]` 查所列报告头/SHA/格式/PASS；人工查证据、实际命令结果和风险。不能用 idle/done、旧 SHA 的 PASS、猜测或伪造头替代验收。Reviewer 若不能写报告，派发时要求它把完整报告放进一个 `text` 代码块输出（否则终端渲染会丢掉 `##`），再用 hc read 原样回收，不放宽沙箱。
 3. P0/P1 修复，P2 记录。修理由 implementer 完成，候选变化重验受影响证据，最多三轮，余下阻断交 Lead。
 4. 若使用 integration，在目标 integration checkout 执行 `corral-ff --ref "$integration_ref" "$expected_old" "$candidate"`。单票按项目自测底线及合成预览验收，不默认每票构建交付版。
 5. 批末固定最终候选：核查全部票据范围，做一道独立跨厂商审查和一次项目完整测试/构建。单票且无需拼接可跳过步骤 4，以任务候选直接进入本步；步骤 1–3、完整验证及所需独立审查均不可省。
@@ -73,7 +73,7 @@ base=<full-sha>
   - `main` 合入后，确认报告/必要截图已收妥、资源不在用、工作区干净且 HEAD/分支已入主分支，再逐个执行 `corral-teardown --run-dir "$run" --task A [--attempt 2] [--main main]`（`--main` 指项目主分支，绝不是 integration）。
   - `corral-teardown` 核对 JSON 中的项目、标签与 `created_ms`，仅用普通 `git worktree remove` / `branch -d`（绝不用 `--force` / `-D`）。
   - 若用过 integration：确认已合入主分支、worktree 干净且无人使用后，依次执行 `git worktree remove` 与 `git branch -d integration/<batch>`；`corral-teardown` 不处理它们。
-  - 独占验证副本、构建目录或外部证据按本批清单人工回收；有未知占用或异常立即停下，不扩大清理范围。ignored 只清本任务生成物，不碰用户数据。
+  - 独占验证副本、构建目录或外部证据按本批清单人工回收；有未知占用或异常立即停下，不扩大清理范围。`corral-teardown` 遇到 ignored 文件会 BLOCK：先归档其中的证据，再按项目 profile 列出的生成物目录（例如 `node_modules/`、`target/`）预览并清理，不碰用户数据。
   - 批末验收总结及证据收妥后，需长期保留的资料先移入仓外 `_notes/`，其余随整个 `<run-dir>` 人工删除；不清理 `_notes/`。
 - **进程与沙箱豁免**：
   - dev server 在同一 exec 会话内启停（stdin stop / 信号 / 超时），不写 pidfile，不用 `ps` / `pgrep` / 跨会话 `kill` / `rm -f`；`hc kill/rm` 不保证清除 detached 进程。

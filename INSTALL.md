@@ -53,7 +53,7 @@
 
 ## 4. 请用户确认，然后启用
 
-给用户看完整 diff，并一次性请求授权：提交这些文件，以及安装 Git hook。hook 只防 linked worktree 误动 `main` 与 `integration/*`，不影响主 checkout；它是防误操作护栏，不是安全边界。
+在回复中贴出完整 diff（不要只给文件链接或摘要），并一次性请求授权：提交这些文件，以及安装 Git hook。hook 只防 linked worktree 误动 `main` 与 `integration/*`，不影响主 checkout；它是防误操作护栏，不是安全边界。
 
 获准后，按项目惯例只提交这些文件，再在项目根目录执行：
 
@@ -68,7 +68,7 @@
 告诉用户：稳定副本的 SHA、提交 SHA、hook 的 `PASS` 输出、缺少的依赖，以及接下来的两步：
 
 1. 在项目主仓分别打开将使用的 Agent，由用户确认目录信任。
-2. 用一个小 ticket 试跑派发、核验、快进与清理。
+2. 按 `README.md` 的“开始一批任务”启动 Orchestrator，用一个小 ticket 试跑派发、核验、快进与清理。
 
 ## 卸载
 

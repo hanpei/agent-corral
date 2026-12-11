@@ -76,6 +76,11 @@ def main():
         cwd = Path(a.worktree).resolve() if a.worktree else repo
         if not cwd.is_dir():
             raise ValueError(f"launch directory absent: {cwd}")
+        # Agents ask for folder trust outside the repository and its worktrees.
+        common_dir = ("rev-parse", "--path-format=absolute", "--git-common-dir")
+        found = subprocess.run(["git", "-C", str(cwd), *common_dir], capture_output=True, text=True)
+        if found.returncode or found.stdout.strip() != git(*common_dir):
+            raise ValueError(f"launch directory is not a checkout of this repository: {cwd}")
     else:
         branch = a.branch or f"task/{a.batch}-{a.task}-{a.attempt}"
         git("check-ref-format", "refs/heads/" + branch)

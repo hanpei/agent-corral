@@ -20,6 +20,25 @@
 
 想手动安装，也按 `INSTALL.md` 操作。
 
+## 开始一批任务
+
+在已接入的项目里开两个长期会话，你只和 Lead 对话：
+
+1. **Orchestrator**：它要建 worktree、合并分支，所以除项目目录外，还要能写仓外工作目录和 `.git`。以 Codex 为例，在项目根目录运行：
+
+   ```sh
+   worktrees=/path/to/worktrees/my-project   # profile 中的 worktree 根
+   mkdir -p "$worktrees"
+   codex --no-daemon --add-dir "$worktrees" --add-dir "$PWD/.git"
+   ```
+
+2. **Lead**：在同一项目打开另一个 agent，把需求和 Orchestrator 的终端地址（用 `hc ls --table` 查看）发给它：
+
+   ```text
+   用 Herdr 编排完成：<需求>。你是 Lead，Orchestrator 的终端是 <地址>。
+   先和我确认范围和验收标准；我同意后再发给 Orchestrator，并让它先读 agent-corral 的 workflow.md 和本项目 profile，派 worker 时用自己的终端地址作 --parent，有结果或卡住时用 hc send 报告给你。
+   ```
+
 ## 角色概览
 
 | 角色 | 职责 |
