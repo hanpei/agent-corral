@@ -60,6 +60,7 @@
 | `corral-report` | 否 | 校验报告头精确 `base`/`candidate` SHA、`verdict=PASS` 及三段必选章节。 |
 | `corral-ff` | 是 | 核对目标分支（推荐 `--ref`）、旧 SHA 与未跟踪/忽略碰撞后，执行 `--ff-only` 快进。 |
 | `corral-teardown` | 是 | 核对终端身份、`hc` 会话、干净工作区（无 ignored）且已合主分支后，回收单任务资源（禁用 `--force`/`-D`）。 |
+| `corral-archive-sessions` | 是 | 批末列出本批在已删除目录中启动的 Codex 会话，加 `--apply` 归档（可 `codex unarchive` 恢复）。 |
 
 `corral-spawn`、`corral-teardown` 用 `--help` 查参数，其余用法见 [`workflow.md`](workflow.md)。
 
@@ -73,7 +74,7 @@
 └── task/<batch>-<id>-<attempt>/ # git worktree add（corral-spawn 创建），批末回收
 ```
 
-worker 报告可先写入沙箱已授权写根，再由 Orchestrator 归档到 `reports/`。合入主分支、报告和证据已收妥且资源无人使用后，任务的终端、worktree 与分支由 `corral-teardown` 回收（会结束仍在运行的 worker）；若用过 `integration/<batch>`，确认干净无人使用后以 `git worktree remove` 回收目录并以 `git branch -d` 删分支（不直接删目录或强删）。总结和证据收妥后，长期资料移入 `_notes/`，再删 `_runs/<batch>/`；主仓、稳定副本与 `_notes/` 永不随批次清理。
+worker 报告可先写入沙箱已授权写根，再由 Orchestrator 归档到 `reports/`。合入主分支、报告和证据已收妥且资源无人使用后，任务的终端、worktree 与分支由 `corral-teardown` 回收（会结束仍在运行的 worker）；若用过 `integration/<batch>`，确认干净无人使用后以 `git worktree remove` 回收目录并以 `git branch -d` 删分支（不直接删目录或强删）。总结和证据收妥后，用 `corral-archive-sessions` 归档本批 Codex 会话，长期资料移入 `_notes/`，再删 `_runs/<batch>/`；主仓、稳定副本与 `_notes/` 永不随批次清理。
 
 ## 维护与排障
 

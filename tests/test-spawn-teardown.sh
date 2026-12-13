@@ -165,7 +165,7 @@ git(repo, "branch", "-d", "task/existing")
 spawn("A", contains="PASS spawn")
 a = record("A")
 wt = Path(a["worktree"])
-assert wt == run.parent.parent / a["branch"] and wt.is_dir()
+assert wt == run.parent.parent / a["branch"] and wt.is_dir() and a["cwd"] == str(wt)
 assert a["base"] == base and a["repo"] == str(repo) and a["attempt"] == 1
 assert a["contract"] == str(contract) and a["launch_config"] == dict(model="test-model", effort="high")
 term = state()["terms"][a["terminal"]]
@@ -239,7 +239,7 @@ git(repo, "worktree", "add", "-q", "--detach", str(isolated), candidate)
 spawn("review", "--no-worktree", "--worktree", isolated, "--message", "review candidate",
       commit=candidate, contains="PASS spawn")
 r = record("review")
-assert r["worktree"] is None and r["branch"] is None
+assert r["worktree"] is None and r["branch"] is None and r["cwd"] == str(isolated)
 assert state()["terms"][r["terminal"]]["cwd"] == str(isolated)
 assert actions()[-1][-1] == "review candidate"
 t = r["terminal"]

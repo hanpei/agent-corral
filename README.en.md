@@ -60,6 +60,7 @@ See [`workflow.md`](workflow.md) for details.
 | `corral-report` | No | Validate exact `base`/`candidate` SHAs, `verdict=PASS`, and the three required report sections. |
 | `corral-ff` | Yes | Verify target branch (`--ref` recommended), old SHA, and untracked/ignored collisions before `--ff-only`. |
 | `corral-teardown` | Yes | Verify terminal identity, `hc` session, clean worktree (no ignored files), and merge into main before removing one task's resources (never `--force`/`-D`). |
+| `corral-archive-sessions` | Yes | At batch end, list the Codex sessions the batch started in now-deleted directories; `--apply` archives them (`codex unarchive` restores). |
 
 Run `--help` on `corral-spawn` and `corral-teardown` for flags; see [`workflow.md`](workflow.md) for other usage.
 
@@ -73,7 +74,7 @@ Run `--help` on `corral-spawn` and `corral-teardown` for flags; see [`workflow.m
 └── task/<batch>-<id>-<attempt>/ # git worktree add (created by corral-spawn), removed after batch
 ```
 
-Workers may write reports to another sandbox-authorized root before the Orchestrator archives them into `reports/`. Once a task is merged into `main`, its report and evidence are collected, and nothing is using its resources, remove its terminal, worktree, and branch via `corral-teardown` (this ends a worker that is still running); if `integration/<batch>` was used, once clean and unused, remove its worktree with `git worktree remove` and delete the branch with `git branch -d` (never delete directories directly or force-delete). Once the summary and evidence are collected, move long-term notes into `_notes/` and delete `_runs/<batch>/`; the main repo, stable clone, and `_notes/` are never cleaned with batches.
+Workers may write reports to another sandbox-authorized root before the Orchestrator archives them into `reports/`. Once a task is merged into `main`, its report and evidence are collected, and nothing is using its resources, remove its terminal, worktree, and branch via `corral-teardown` (this ends a worker that is still running); if `integration/<batch>` was used, once clean and unused, remove its worktree with `git worktree remove` and delete the branch with `git branch -d` (never delete directories directly or force-delete). Once the summary and evidence are collected, archive the batch's Codex sessions with `corral-archive-sessions`, move long-term notes into `_notes/`, and delete `_runs/<batch>/`; the main repo, stable clone, and `_notes/` are never cleaned with batches.
 
 ## Maintenance & Troubleshooting
 

@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""Archive the Codex sessions a batch started in launch directories that are now deleted.
+
+Lists only; pass --apply to archive. Archived sessions come back with `codex unarchive <id>`.
+"""
+import argparse
+import json
+import queue
+import shutil
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+# thread/list returns only interactive sessions unless every source kind is named.
+SOURCE_KINDS = ["cli", "vscode", "exec", "appServer", "subAgent", "subAgentReview",
+                "subAgentCompact", "subAgentThreadSpawn", "subAgentOther", "unknown"]
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args], text=True).strip()
+
+
+class AppServer:
+    """Minimal JSON-RPC client for `codex app-server` over stdio."""
+
+    def __init__(self):
+        self.proc = subprocess.Popen(["codex", "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=subprocess.DEVNULL, text=True)
+        self.lines = queue.Queue()
+        self.last_id = 0
+        threading.Thread(target=self.read, daemon=True).start()
+
+    def read(self):
+        for line in self.proc.stdout:
+            self.lines.put(line)
+        self.lines.put(None)
+
+    def send(self, message):
+        self.proc.stdin.write(json.dumps(message) + "\n")
+        self.proc.stdin.flush()
+
+    def call(self, method, params):
+        self.last_id += 1
+        self.send(dict(id=self.last_id, method=method, params=params))
+        while True:
+            try:
+                line = self.lines.get(timeout=60)
+            except queue.Empty:
+                raise ValueError(f"codex app-server did not answer {method}") from None
+            if line is None:
+                raise ValueError(f"codex app-server exited during {method} (exit={self.proc.poll()})")
+            message = json.loads(line)
+            if message.get("id") != self.last_id:
+                continue  # notifications
+            if "error" in message:
+                raise ValueError(f"codex app-server {method}: {message['error']}")
+            return message["result"]
+
+    def close(self):
+        try:
+            self.proc.stdin.close()
+        except OSError:
+            pass  # Already exited; any failure was raised by call().
+        try:
+            self.proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            self.proc.terminate()
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--run-dir", required=True)
+    p.add_argument("--apply", action="store_true", help="archive the listed sessions")
+    a = p.parse_args()
+    repo = Path(git("rev-parse", "--show-toplevel")).resolve()
+    if not any(f.is_file() and b"agent-corral: enabled" in f.read_bytes().split(b"\n")
+               for f in (repo / "docs/agents" / n for n in ("workflow-profile.md", "orchestration.md"))):
+        raise ValueError("agent-corral not enabled in this project")
+    records = sorted((Path(a.run_dir).resolve() / "tasks").glob("*.json"))
+    if not records:
+        raise ValueError(f"no task records in {a.run_dir}")
+    registered = {str(Path(line[9:]).resolve()) for line in git("worktree", "list", "--porcelain").splitlines()
+                  if line.startswith("worktree ")}
+
+    gone = set()
+    for meta in records:
+        task = json.loads(meta.read_text())
+        if task["repo"] != str(repo):
+            raise ValueError(f"task record does not belong to this project: {meta}")
+        cwd = task.get("cwd") or task.get("worktree")
+        if not cwd:
+            print(f"skip {meta.name}: launch directory not recorded")
+        elif not Path(cwd).exists() and cwd not in registered:
+            gone.add(cwd)  # A deleted directory cannot host a session still in use.
+    if not gone:
+        print("PASS archive-sessions: no deleted launch directories")
+        return
+    if not shutil.which("codex"):
+        print("PASS archive-sessions: codex not installed; nothing to archive")
+        return
+
+    server = AppServer()
+    try:
+        server.call("initialize", {"clientInfo": {"name": "corral-archive-sessions", "version": "1"}})
+        server.send({"method": "initialized"})
+        threads, cursor = [], None
+        while True:
+            page = server.call("thread/list", {"cwd": sorted(gone), "sourceKinds": SOURCE_KINDS, "cursor": cursor})
+            for thread in page["data"]:
+                if thread["cwd"] not in gone:
+                    raise ValueError(f"thread/list returned a session outside the batch: {thread['id']} {thread['cwd']}")
+                threads.append(thread)
+            cursor = page.get("nextCursor")
+            if not cursor:
+                break
+    finally:
+        server.close()
+
+    for thread in threads:
+        if a.apply:
+            subprocess.run(["codex", "archive", thread["id"]], check=True, stdout=subprocess.DEVNULL)
+        print(f"{'archived' if a.apply else 'would archive'} {thread['id']} {thread['cwd']}")
+    if a.apply:
+        print(f"PASS archive-sessions: archived {len(threads)} Codex session(s)")
+    else:
+        print(f"PASS archive-sessions preview: {len(threads)} Codex session(s) in {len(gone)} deleted "
+              "director(ies); rerun with --apply")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
+        print(f"BLOCK archive-sessions: {error}", file=sys.stderr)
+        sys.exit(1)

@@ -74,6 +74,7 @@ base=<full-sha>
   - `corral-teardown` 核对 JSON 中的项目、标签与 `created_ms`，仅用普通 `git worktree remove` / `branch -d`（绝不用 `--force` / `-D`）。
   - 若用过 integration：确认已合入主分支、worktree 干净且无人使用后，依次执行 `git worktree remove` 与 `git branch -d integration/<batch>`；`corral-teardown` 不处理它们。
   - 独占验证副本、构建目录或外部证据按本批清单人工回收；有未知占用或异常立即停下，不扩大清理范围。`corral-teardown` 遇到 ignored 文件会 BLOCK：先归档其中的证据，再按项目 profile 列出的生成物目录（例如 `node_modules/`、`target/`）预览并清理，不碰用户数据。
+  - 本批任务与 integration 回收后、删除 `<run-dir>` 前，运行 `corral-archive-sessions --run-dir "$run"` 预览本批在已删除目录中启动的 Codex 会话（含只读 reviewer/verifier），由 Orchestrator 核对无异常后直接加 `--apply` 归档（仅 BLOCK 时上报），可用 `codex unarchive <id>` 恢复。仍存在的目录会跳过：不再保留的失败 attempt worktree 先按上条人工回收再运行，否则其会话会随 run 目录删除而无从归档。Claude Code 会话由其 `cleanupPeriodDays` 自动清除，不处理。
   - 批末验收总结及证据收妥后，需长期保留的资料先移入仓外 `_notes/`，其余随整个 `<run-dir>` 人工删除；不清理 `_notes/`。
 - **进程与沙箱豁免**：
   - dev server 在同一 exec 会话内启停（stdin stop / 信号 / 超时），不写 pidfile，不用 `ps` / `pgrep` / 跨会话 `kill` / `rm -f`；`hc kill/rm` 不保证清除 detached 进程。

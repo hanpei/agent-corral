@@ -93,7 +93,7 @@ def main():
         cwd = wt
 
     task = dict(repo=str(repo), batch=a.batch, task=a.task, attempt=a.attempt,
-                base=a.base, branch=branch, worktree=str(wt) if wt else None,
+                base=a.base, branch=branch, worktree=str(wt) if wt else None, cwd=str(cwd),
                 template=a.template, contract=str(contract),
                 hc_env={k: os.environ.get(k) for k in ("HC_SOCKET", "HC_SESSION")},
                 worktree_status="none" if a.no_worktree else "creating",
