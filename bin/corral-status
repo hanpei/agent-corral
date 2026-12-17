@@ -77,6 +77,12 @@ def hc(*args):
     return data
 
 
+def matches_labels(task, labels):
+    return (isinstance(labels, dict)
+            and all(key in task and labels.get("corral." + key) == str(task[key])
+                    for key in ("repo", "batch", "task", "attempt")))
+
+
 def terminal(task, problems):
     address = task.get("terminal")
     if not address:
@@ -91,8 +97,7 @@ def terminal(task, problems):
             or info.get("created_ms") is None):
         problems.append(f"invalid terminal identity: {address}")
     elif ((task.get("created_ms") is not None and info["created_ms"] != task["created_ms"])
-          or any(labels.get("corral." + key) != str(task[key])
-                 for key in ("repo", "batch", "task", "attempt"))):
+          or not matches_labels(task, labels)):
         if task.get("terminal_removed"):
             return f"terminal={address} state=absent status=- address=reused"
         problems.append(f"terminal identity mismatch: {address}")
@@ -112,7 +117,7 @@ def observe(task, problems, resource, *args):
         return f"{name}={task.get(name)} unknown"
 
 
-def describe(task, repo, main_ref, problems):
+def describe(task, repo, main_ref, problems, terminal_problems):
     if task["repo"] != repo:
         problems.append(f"record belongs to other repository: {task['repo']}")
     for key in ("HC_SOCKET", "HC_SESSION"):
@@ -122,7 +127,7 @@ def describe(task, repo, main_ref, problems):
     if launch == "incomplete":
         problems.append("launch incomplete")
     elif launch != "launched" or not task.get("terminal") or task.get("created_ms") is None:
-        problems.append(f"launch outcome unknown: {launch}")
+        terminal_problems.append(f"launch outcome unknown: {launch}")
     wt_status = task["worktree_status"]
     if wt_status not in ("none", "created"):
         problems.append(f"worktree outcome unknown: {wt_status}")
@@ -133,7 +138,7 @@ def describe(task, repo, main_ref, problems):
             or any(not isinstance(task.get(k + "_removed", False), bool)
                    for k in ("terminal", "branch", "worktree"))):
         raise ValueError("inconsistent resource fields")
-    return " ".join((f"launch_status={launch}", observe(task, problems, terminal),
+    return " ".join((f"launch_status={launch}", observe(task, terminal_problems, terminal),
                      observe(task, problems, worktree), observe(task, problems, branch, main_ref),
                      f"teardown={yes(task.get('torn_down_at'))}"))
 
@@ -151,23 +156,32 @@ def main():
     files = sorted(p for p in tasks.iterdir() if p.name.endswith(".json")) if tasks.exists() else []
     issues = []
     recorded = {}
+    terminal_issues = {}
     for path in files:
         label = f"task={path.stem}"
         problems = []
+        terminal_problems = []
         try:
             task = json.loads(path.read_text())
             label = f"task={task['task']}/{task['attempt']}"
-            recorded.setdefault(task["batch"], set()).add(task.get("terminal"))
-            row = describe(task, repo, main_ref, problems)
+            batch, address = task["batch"], task.get("terminal")
+            active = recorded.setdefault(batch, {})
+            if address and task.get("created_ms") is not None and not task.get("terminal_removed"):
+                active.setdefault(address, []).append(task)
+            row = describe(task, repo, main_ref, problems, terminal_problems)
         except (OSError, ValueError, KeyError, TypeError) as error:
             problems.append(f"invalid record {path.name}: {error}")
             row = "unknown"
         print(" ".join(f"{label} {row}".splitlines()))
         issues.extend(f"{label} {reason}" for reason in problems)
+        if terminal_problems:
+            issues.extend(f"{label} {reason}" for reason in terminal_problems)
+            if isinstance(address, str):
+                terminal_issues[batch, address] = len(issues) - 1
     if not recorded:
         # Without task metadata, use the conventional _runs/<batch> directory name.
-        recorded[args.run_dir.resolve().name] = set()
-    for batch, addresses in recorded.items():
+        recorded[args.run_dir.resolve().name] = {}
+    for batch, active in recorded.items():
         try:
             terms = hc("ls", "--all", "--json", "--label", f"corral.repo={repo}",
                        "--label", f"corral.batch={batch}")
@@ -175,8 +189,17 @@ def main():
             issues.append(f"hc ls failed for batch={batch}: {error}")
             continue
         for info in terms:
-            if info["address"] not in addresses:
-                issues.append(f"unrecorded terminal: {info['address']} batch={batch}")
+            address = info["address"]
+            if any(info.get("created_ms") == task["created_ms"] and matches_labels(task, info.get("labels"))
+                   for task in active.get(address, ())):
+                continue
+            reason = f"unrecorded terminal: {address} batch={batch}"
+            # The same terminal may already have an identity or launch discrepancy.
+            index = terminal_issues.get((batch, address))
+            if index is None:
+                issues.append(reason)
+            else:
+                issues[index] += f" ({reason})"
     if issues:
         for reason in issues:
             print("RECONCILE", " ".join(reason.splitlines()))

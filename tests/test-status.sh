@@ -132,7 +132,7 @@ check([dict(record, worktree_removing=True, branch_removing=True, terminal_remov
 check([dict(missing, worktree_removing=True)], {"t1": term},
       "worktree_removing", "worktree missing", "branch missing")
 # A reused address is not evidence that the removed terminal survived.
-check([removed], {"t1": dict(term, created_ms=43)})
+check([removed], {"t1": dict(term, created_ms=43)}, "unrecorded terminal")
 check([removed], {"t1": dict(term, labels=labels | {"corral.batch": "other"})})
 check([dict(removed, worktree=str(wt / "new"))], {}, "worktree marked removed")
 check([removed], {"t1": {"address": "t1", "state": "live", "labels": labels}}, "identity")
@@ -141,12 +141,24 @@ review_term = dict(term, address="t2", labels=labels | {"corral.task": "R"}, sta
 rows = check([review, removed], {"t2": review_term})
 assert "worktree=- branch=-" in rows[1] and "state=finished" in rows[1]
 
+# Another active attempt can account for a reused address, but only with its exact identity.
+replacement = dict(review_term, address="t1")
+check([removed], {"t1": replacement}, "unrecorded terminal: t1")
+check([removed, dict(review, terminal="t1")], {"t1": replacement})
+check([removed], {"t1": term}, "terminal marked removed but still exists: t1 (unrecorded terminal")
+for changed in (replacement, dict(term, created_ms=43),
+                dict(term, labels=labels | {"corral.attempt": "3"})):
+    check([record], {"t1": term}, "unrecorded terminal: t1",
+          extra={"BAD": "ls", "OUTPUT": json.dumps([changed])})
+
 pending = dict(record, launch_status="pending", worktree_status="creating")
 del pending["terminal"], pending["created_ms"]
 check([pending], {}, "pending", "creating")
 check([dict(pending, launch_status="launching", worktree_status="created")], {}, "launching")
 check([dict(pending, launch_status="launching", worktree_status="created", terminal="t1")],
       {"t1": term}, "launching")
+check([dict(pending, launch_status="launching", worktree_status="created", terminal="t1")],
+      {"t1": replacement}, "launching", "identity mismatch: t1 (unrecorded terminal")
 check([dict(record, launch_status="incomplete")], {"t1": term}, "incomplete")
 check([dict(record, repo=str(root / "other"))], {"t1": dict(term, labels=labels | {
     "corral.repo": str(root / "other")})}, "other repository")
