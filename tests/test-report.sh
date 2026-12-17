@@ -72,4 +72,12 @@ sed 's/^## What changed$/## TMP/;s/^## How it is proven$/## What changed/;s/^## 
 expect BLOCK out-of-order "$base" "$candidate" "$fixture/out-of-order.md"
 sed '/^Only gate scripts\.$/d' "$good" > "$fixture/empty.md"
 expect BLOCK empty-section "$base" "$candidate" "$fixture/empty.md"
+# Optional extra sections are allowed, but cannot lend their text to an empty required one.
+cp "$good" "$fixture/extra.md"
+printf '\n## Tried and failed\n- Approach X: failed because Y.\n' >> "$fixture/extra.md"
+expect PASS extra-section "$base" "$candidate" "$fixture/extra.md"
+sed '/^No real App evidence\.$/d' "$fixture/extra.md" > "$fixture/empty-before-extra.md"
+expect BLOCK empty-before-extra "$base" "$candidate" "$fixture/empty-before-extra.md"
+sed 's/^## How it is proven$/## Notes\nnote\n\n## How it is proven/;/^Only gate scripts\.$/d' "$good" > "$fixture/empty-before-middle.md"
+expect BLOCK empty-before-middle "$base" "$candidate" "$fixture/empty-before-middle.md"
 echo "PASS report fixtures; logs=$fixture"
