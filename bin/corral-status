@@ -1,0 +1,180 @@
+#!/usr/bin/env python3
+"""Reconcile task records with Git and Herdr without changing resources."""
+import argparse
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+
+def git(*args, cwd=None, predicate=False):
+    result = subprocess.run(["git", *args], cwd=cwd, capture_output=True)
+    if predicate and result.returncode in (0, 1):
+        return result.returncode == 0
+    if result.returncode:
+        raise ValueError(f"git {args[0]} exit={result.returncode}: {os.fsdecode(result.stderr).strip()}")
+    return os.fsdecode(result.stdout).removesuffix("\n")
+
+
+def yes(value):
+    return "yes" if value else "no"
+
+
+def worktree(task, problems):
+    path = task["worktree"]
+    if not path:
+        return "worktree=-"
+    common = ("rev-parse", "--path-format=absolute", "--git-common-dir")
+    if (not Path(path).is_dir()
+            or Path(git("rev-parse", "--show-toplevel", cwd=path)).resolve() != Path(path).resolve()
+            or Path(git(*common, cwd=path)).resolve() != Path(git(*common)).resolve()):
+        if not task.get("worktree_removed"):
+            problems.append(f"worktree missing: {path}")
+        return f"worktree={path} exists=no HEAD=- clean=-"
+    head = git("rev-parse", "--verify", "HEAD", cwd=path)
+    dirty = git("status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none", cwd=path)
+    return f"worktree={path} exists=yes HEAD={head} clean={yes(not dirty)}"
+
+
+def branch(task, problems, main_ref):
+    name = task["branch"]
+    if not name:
+        return "branch=-"
+    ref = "refs/heads/" + name
+    if not git("show-ref", "--verify", "--quiet", ref, predicate=True):
+        if not task.get("branch_removed"):
+            problems.append(f"branch missing: {name}")
+        return f"branch={name} exists=no merged=-"
+    merged = git("merge-base", "--is-ancestor", ref, main_ref, predicate=True)
+    return f"branch={name} exists=yes merged={yes(merged)}"
+
+
+def hc(*args):
+    result = subprocess.run(["hc", *args], capture_output=True, text=True)
+    if result.returncode == 3:
+        return [] if args[0] == "ls" else None
+    if result.returncode:
+        raise ValueError(f"hc {args[0]} exit={result.returncode}: {result.stderr or result.stdout}")
+    data = json.loads(result.stdout)
+    if args[0] == "ls":
+        if isinstance(data, dict):
+            data = data.get("terminals")
+        if not isinstance(data, list) or not all(
+                isinstance(t, dict) and isinstance(t.get("address"), str) and t["address"] for t in data):
+            raise ValueError("invalid terminal list")
+    elif not isinstance(data, dict) or not isinstance(data.get("state"), str) or not data["state"]:
+        raise ValueError("invalid terminal details")
+    return data
+
+
+def terminal(task, problems):
+    address = task.get("terminal")
+    if not address:
+        return "terminal=- state=- status=-"
+    info = hc("get", "--json", address)
+    if info is None:
+        if not task.get("terminal_removed"):
+            problems.append(f"terminal missing: {address}")
+        return f"terminal={address} state=absent status=-"
+    labels = info.get("labels") or {}
+    if (not isinstance(labels, dict) or info.get("address", address) != address
+            or (task.get("created_ms") is not None and info.get("created_ms") != task["created_ms"])
+            or any(labels.get("corral." + key) != str(task[key])
+                   for key in ("repo", "batch", "task", "attempt"))):
+        problems.append(f"terminal identity mismatch: {address}")
+    return f"terminal={address} state={info['state']} status={info.get('status') or '-'}"
+
+
+def observe(task, problems, resource, *args):
+    # A failed query must not mask the other resources in this attempt.
+    try:
+        return resource(task, problems, *args)
+    except (OSError, ValueError) as error:
+        name = resource.__name__
+        source = "hc get" if resource is terminal else name
+        problems.append(f"{source} failed: {error}")
+        return f"{name}={task.get(name)} unknown"
+
+
+def describe(task, repo, main_ref, problems):
+    if task["repo"] != repo:
+        problems.append(f"record belongs to other repository: {task['repo']}")
+    for key in ("HC_SOCKET", "HC_SESSION"):
+        if task["hc_env"][key] != os.environ.get(key):
+            problems.append(f"{key} mismatch")
+    launch = task["launch_status"]
+    if launch == "incomplete":
+        problems.append("launch incomplete")
+    elif launch != "launched" or not task.get("terminal") or task.get("created_ms") is None:
+        problems.append(f"launch outcome unknown: {launch}")
+    wt_status = task["worktree_status"]
+    if wt_status not in ("none", "created"):
+        problems.append(f"worktree outcome unknown: {wt_status}")
+    if (any(bool(task[k]) != (wt_status != "none") for k in ("branch", "worktree"))
+            or any(not isinstance(task.get(k + "_removed", False), bool)
+                   for k in ("terminal", "branch", "worktree"))):
+        raise ValueError("inconsistent resource fields")
+    return " ".join((f"launch_status={launch}", observe(task, problems, terminal),
+                     observe(task, problems, worktree), observe(task, problems, branch, main_ref),
+                     f"teardown={yes(task.get('torn_down_at'))}"))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--run-dir", required=True, type=Path)
+    parser.add_argument("--main", default="main")
+    args = parser.parse_args()
+    repo = str(Path(git("rev-parse", "--show-toplevel")).resolve())
+    main_ref = args.main if args.main.startswith("refs/heads/") else "refs/heads/" + args.main
+    if not args.run_dir.is_dir():
+        raise ValueError(f"missing run directory: {args.run_dir}")
+    tasks = args.run_dir / "tasks"
+    files = sorted(p for p in tasks.iterdir() if p.name.endswith(".json")) if tasks.exists() else []
+    issues = []
+    recorded = {}
+    for path in files:
+        label = f"task={path.stem}"
+        problems = []
+        try:
+            task = json.loads(path.read_text())
+            label = f"task={task['task']}/{task['attempt']}"
+            recorded.setdefault(task["batch"], set()).add(task.get("terminal"))
+            row = describe(task, repo, main_ref, problems)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            problems.append(f"invalid record {path.name}: {error}")
+            row = "unknown"
+        print(" ".join(f"{label} {row}".splitlines()))
+        issues.extend(f"{label} {reason}" for reason in problems)
+    if not recorded:
+        # Without task metadata, use the conventional _runs/<batch> directory name.
+        recorded[args.run_dir.resolve().name] = set()
+    for batch, addresses in recorded.items():
+        try:
+            terms = hc("ls", "--all", "--json", "--label", f"corral.repo={repo}",
+                       "--label", f"corral.batch={batch}")
+        except (OSError, ValueError) as error:
+            issues.append(f"hc ls failed for batch={batch}: {error}")
+            continue
+        for info in terms:
+            if info["address"] not in addresses:
+                issues.append(f"unrecorded terminal: {info['address']} batch={batch}")
+    if issues:
+        for reason in issues:
+            print("RECONCILE", " ".join(reason.splitlines()))
+        print(f"BLOCK status: {len(issues)} to reconcile")
+        return 1
+    print(f"PASS status tasks={len(files)}")
+
+
+if __name__ == "__main__":
+    for key in ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
+                "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE"):
+        os.environ.pop(key, None)
+    os.environ.update(GIT_OPTIONAL_LOCKS="0", GIT_NO_REPLACE_OBJECTS="1")
+    try:
+        sys.exit(main())
+    except (OSError, ValueError) as error:
+        print("RECONCILE", " ".join(str(error).splitlines()))
+        print("BLOCK status: 1 to reconcile")
+        sys.exit(1)

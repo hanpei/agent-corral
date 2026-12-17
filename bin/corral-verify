@@ -1,0 +1,59 @@
+#!/usr/bin/env python3
+"""Check a frozen commit in a clean checkout of the current repository."""
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+
+def git(*args, cwd=None):
+    result = subprocess.run(["git", *args], cwd=cwd, capture_output=True)
+    if result.returncode:
+        raise ValueError(f"git {args[0]} exit={result.returncode}: {os.fsdecode(result.stderr).strip()}")
+    return os.fsdecode(result.stdout).removesuffix("\n")
+
+
+def main():
+    if len(sys.argv) != 3:
+        raise ValueError("usage: corral-verify <checkout> <candidate>")
+    checkout, candidate = sys.argv[1:]
+    if not checkout or not Path(checkout).is_dir():
+        raise ValueError(f"missing checkout: {checkout}")
+    if not re.fullmatch("[0-9a-f]{40}", candidate):
+        raise ValueError("expected full commit SHA")
+    resolved = subprocess.run(["git", "rev-parse", "--verify", "--quiet", candidate + "^{commit}"],
+                              capture_output=True)
+    if resolved.returncode or resolved.stdout != candidate.encode() + b"\n":
+        raise ValueError(f"not an exact commit in this repository: {candidate}")
+    root = git("rev-parse", "--show-toplevel", cwd=checkout)
+    if Path(root).resolve() != Path(checkout).resolve():
+        raise ValueError(f"not a checkout root: {checkout}")
+    common = ("rev-parse", "--path-format=absolute", "--git-common-dir")
+    if Path(git(*common)).resolve() != Path(git(*common, cwd=checkout)).resolve():
+        raise ValueError(f"checkout belongs to another repository: {checkout}")
+    head = git("rev-parse", "--verify", "HEAD", cwd=checkout)
+    if head != candidate:
+        raise ValueError(f"HEAD {head} differs from candidate {candidate}")
+    admin = Path(git("rev-parse", "--absolute-git-dir", cwd=checkout))
+    for marker in ("MERGE_HEAD", "REBASE_HEAD", "rebase-merge", "rebase-apply",
+                   "CHERRY_PICK_HEAD", "REVERT_HEAD", "sequencer"):
+        if (admin / marker).exists():
+            raise ValueError(f"operation in progress: {marker}")
+    changes = git("status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none",
+                  cwd=checkout)
+    if changes:
+        raise ValueError(f"dirty checkout: {changes.splitlines()[0]}")
+    print(f"PASS verify {candidate}")
+
+
+if __name__ == "__main__":
+    for key in ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
+                "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE"):
+        os.environ.pop(key, None)
+    os.environ.update(GIT_OPTIONAL_LOCKS="0", GIT_NO_REPLACE_OBJECTS="1")
+    try:
+        main()
+    except (OSError, ValueError) as error:
+        print(f"BLOCK verify: {error}", file=sys.stderr)
+        sys.exit(1)

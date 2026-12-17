@@ -56,6 +56,8 @@
 | --- | :---: | --- |
 | `corral-ref-guard` | 是 | 安装/卸载保护 `main` 与 `integration/*` 的 hook。 |
 | `corral-spawn` | 是 | 校验合同与 base SHA，建 worktree，原子记 JSON 并经 `hc` 派发与核验 worker（`--no-worktree` 仅限 reviewer/verifier）。 |
+| `corral-status` | 否 | 只读核对本批任务记录与 Git、`hc` 实况，逐项列出需要对账的差异。 |
+| `corral-verify` | 否 | 核对本仓 checkout 根目录的 HEAD 与候选完整 SHA，检查未完成的 Git 操作和工作区改动（允许 ignored 文件）。 |
 | `corral-scope` | 否 | 校验合同 `Allowed paths:`，核对 `base..candidate` 改动是否在允许路径内（删除与空 diff 给出 WARN），或用 `--disjoint` 核对并行票路径互不相交。 |
 | `corral-report` | 否 | 校验报告头精确 `base`/`candidate` SHA、`verdict=PASS` 及三段必选章节。 |
 | `corral-ff` | 是 | 核对目标分支（推荐 `--ref`）、旧 SHA 与未跟踪/忽略碰撞后，执行 `--ff-only` 快进。 |

@@ -37,8 +37,8 @@
 corral-spawn --run-dir "$run" --batch "$batch" --task A --contract "$ticket" \
   --template "$template" --parent "$parent" --base "$base" --branch "$branch"
 ```
-默认 attempt=1、branch=task/<batch>-<task>-<attempt>、worktree=<run-dir>/../../<branch>，也可显式 --worktree。reviewer 或 verifier 可用 --no-worktree，--worktree 指定候选所在的 worktree（不由该脚本创建/删除）：有 integration worktree 用它，单票用该任务的 worktree；必须属于本仓库，不新建空目录，否则 agent 会停在目录信任提示。启动前确认 implementer 已停工、HEAD 等于候选 SHA 且工作区干净，审查期间不改动、不回收；核对固定 SHA，不从正在编辑的 checkout 推断证据。
-创建工作树后立刻登记，hc 返回即记录 terminal、created_ms、argv、launch_config（启动值，不是观察到的运行值）。同一 task/attempt 不重复派发；部分失败保留资源记录，先对账（hc ls --all、git worktree list），再决定是否恢复或新的 attempt。
+默认 attempt=1、branch=task/<batch>-<task>-<attempt>、worktree=<run-dir>/../../<branch>，也可显式 --worktree。reviewer 或 verifier 可用 --no-worktree，--worktree 指定候选所在的 worktree（不由该脚本创建/删除）：有 integration worktree 用它，单票用该任务的 worktree；必须属于本仓库，不新建空目录，否则 agent 会停在目录信任提示。启动前通过 `hc` 状态确认 implementer 已停工，运行 `corral-verify "$checkout" "$candidate"` 核对 HEAD 和工作区，审查期间不改动、不回收；核对固定 SHA，不从正在编辑的 checkout 推断证据。
+创建工作树后立刻登记，hc 返回即记录 terminal、created_ms、argv、launch_config（启动值，不是观察到的运行值）。同一 task/attempt 不重复派发；部分失败保留资源记录，先运行 `corral-status --run-dir "$run"` 对账，再决定是否恢复或新的 attempt。
 - **Herdr 约定**：显式传 `--bg --json --cwd --parent --outlive-parent --no-notify`，保持正确 socket；启动模板由本地环境管理，不纳入项目版本库；启动 Codex 必须带 `--no-daemon`。
 - **异常与等待**：首消息 `sent=false` 或 `started=false` 先读终端，分别确认消息未到达或任务未启动，并确认阻碍已解除后，按 README 仅补发一次，不重复派发；信任或权限对话框不自动确认，交 Lead；超时不是失败。按 `hc --skill` 用 `wait/get/read`，不盲目轮询。用户中断或权限拒绝不重派，其他可恢复中断最多重派一次。
 - **并发与 rebase**：实现票默认串行；仅当允许路径不相交、无逻辑依赖且均为低风险票时，Orchestrator 可并行派发，票数不超过 profile 的并行上限（未写为 2），派发前用 `corral-scope --disjoint <ticket>...` 核对路径两两不相交。合入仍逐票 `corral-ff`：先完成先合入，后完成票由 Orchestrator 在其 worktree 中 `rebase` 到最新 `integration` tip（用 `git range-diff` 核对补丁），并把合同与报告的 base 更新为该 tip，在新 SHA 上重跑自测、`corral-scope` 与 `corral-report` 后再 `corral-ff`（旧 PASS 作废）。单票跳过 integration 时，在合入前检查 main 是否前移；若已前移，按同样规则 rebase 到最新 main tip，并对新 SHA 重新完成批末验收。遇 rebase 冲突或重测失败，Orchestrator 不手解代码，退回原 worker 在新 tip 上处理。
@@ -51,7 +51,7 @@ corral-spawn --run-dir "$run" --batch "$batch" --task A --contract "$ticket" \
 2. `corral-report "$base" "$candidate" "$impl_report" [其它必要报告...]` 查所列报告头/SHA/格式/PASS；人工查证据、实际命令结果和风险。不能用 idle/done、旧 SHA 的 PASS、猜测或伪造头替代验收。Reviewer 若不能写报告，派发时要求它把完整报告放进一个 `text` 代码块输出（否则终端渲染会丢掉 `##`），再用 hc read 原样回收，不放宽沙箱。
 3. P0/P1 修复，P2 记录。修理由 implementer 完成，候选变化重验受影响证据，最多三轮，余下阻断交 Lead。返工或重派新 attempt 不得原样重发：新合同须调整失败的验收口径或边界，或汇总此前报告的 `## Tried and failed`（最多 5 条）。同类问题第二次返工时，修复须附一条可执行回归测试及其修复前失败、修复后通过的证据，不以文字警告代替。
 4. 若使用 integration，在目标 integration checkout 执行 `corral-ff --ref "$integration_ref" "$expected_old" "$candidate"`。单票按项目自测底线及合成预览验收，不默认每票构建交付版。
-5. 批末固定最终候选：核查全部票据范围，做一道独立跨厂商审查和一次项目完整测试/构建。单票且无需拼接可跳过步骤 4，以任务候选直接进入本步；步骤 1–3、完整验证及所需独立审查均不可省。
+5. 批末用 `corral-verify "$checkout" "$candidate"` 核验固定的最终候选，核查全部票据范围，做一道独立跨厂商审查和一次项目完整测试/构建。单票且无需拼接可跳过步骤 4，以任务候选直接进入本步；步骤 1–3、完整验证及所需独立审查均不可省。
    - **全量复用条件**（四项同时满足且验收要求未变才可不重跑）：同一固定候选、同命令/配置/工具链、无脏源码、日志可查；普通 `worktree@HEAD` 不算固定候选证明。
    - **合入与构建**：PASS 后在目标 `main` checkout 用 `corral-ff --ref main "$expected_old" "$candidate"` 自动合入（用户可随时叫停）；只做项目要求的交付/dev build-only，告知用户如何试用，不自动启动真实 App。
 6. 合入后清理本批并提交简短验收总结（产品候选 SHA、变更、实际证明、剩余风险、清理一行）。后续只改记录的 commit 不冒充同一产品候选。
@@ -80,7 +80,7 @@ base=<full-sha>
   - dev server 在同一 exec 会话内启停（stdin stop / 信号 / 超时），不写 pidfile，不用 `ps` / `pgrep` / 跨会话 `kill` / `rm -f`；`hc kill/rm` 不保证清除 detached 进程。
   - 非必要 helper 被拒时直接放弃并记入报告；`pack-refs` 拒绝在主命令成功、保护 ref 未变且工作区符合预期时仅记录；`mise` 跟踪配置写拒绝在工具已成功装载时继续使用已验证工具链。
   - 必需操作、外部路径或需扩权的拒绝一律报 BLOCK 并附命令/输出，不重试、不绕沙箱。
-- **交接与长消息**：长消息写到 `messages/`，`hc send` 只发绝对路径并检查送达。`STATE.md` 人工维护，剩余约 25% 上下文时在安全 checkpoint 记录 refs、活跃任务/JSON、授权、待决/阻断与报告；新会话先对账，防重复派发。
+- **交接与长消息**：长消息写到 `messages/`，`hc send` 只发绝对路径并检查送达。`STATE.md` 人工维护，剩余约 25% 上下文时在安全 checkpoint 记录 refs、活跃任务/JSON、授权、待决/阻断与报告；新会话先运行 `corral-status --run-dir "$run"` 对账，防重复派发。
 
 ## 附录：小合同与 STATE.md 骨架
 
