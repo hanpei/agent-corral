@@ -25,6 +25,8 @@ def worktree(task, problems):
     path = task["worktree"]
     if not path:
         return "worktree=-"
+    if task.get("worktree_removed") and Path(path).exists():
+        problems.append(f"worktree marked removed but still exists: {path}")
     common = ("rev-parse", "--path-format=absolute", "--git-common-dir")
     if (not Path(path).is_dir()
             or Path(git("rev-parse", "--show-toplevel", cwd=path)).resolve() != Path(path).resolve()
@@ -34,6 +36,11 @@ def worktree(task, problems):
         return f"worktree={path} exists=no HEAD=- clean=-"
     head = git("rev-parse", "--verify", "HEAD", cwd=path)
     dirty = git("status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none", cwd=path)
+    for entry in git("ls-files", "-v", "-z", cwd=path).split("\0"):
+        if entry[:1].islower() or entry.startswith("S "):
+            problems.append(f"assume-unchanged or skip-worktree: {entry[2:]!r}")
+            dirty = True
+            break
     return f"worktree={path} exists=yes HEAD={head} clean={yes(not dirty)}"
 
 
@@ -46,14 +53,16 @@ def branch(task, problems, main_ref):
         if not task.get("branch_removed"):
             problems.append(f"branch missing: {name}")
         return f"branch={name} exists=no merged=-"
+    if task.get("branch_removed"):
+        problems.append(f"branch marked removed but still exists: {name}")
     merged = git("merge-base", "--is-ancestor", ref, main_ref, predicate=True)
     return f"branch={name} exists=yes merged={yes(merged)}"
 
 
 def hc(*args):
     result = subprocess.run(["hc", *args], capture_output=True, text=True)
-    if result.returncode == 3:
-        return [] if args[0] == "ls" else None
+    if args[0] == "get" and result.returncode == 3:
+        return None
     if result.returncode:
         raise ValueError(f"hc {args[0]} exit={result.returncode}: {result.stderr or result.stdout}")
     data = json.loads(result.stdout)
@@ -77,12 +86,18 @@ def terminal(task, problems):
         if not task.get("terminal_removed"):
             problems.append(f"terminal missing: {address}")
         return f"terminal={address} state=absent status=-"
-    labels = info.get("labels") or {}
+    labels = info.get("labels")
     if (not isinstance(labels, dict) or info.get("address", address) != address
-            or (task.get("created_ms") is not None and info.get("created_ms") != task["created_ms"])
-            or any(labels.get("corral." + key) != str(task[key])
-                   for key in ("repo", "batch", "task", "attempt"))):
+            or info.get("created_ms") is None):
+        problems.append(f"invalid terminal identity: {address}")
+    elif ((task.get("created_ms") is not None and info["created_ms"] != task["created_ms"])
+          or any(labels.get("corral." + key) != str(task[key])
+                 for key in ("repo", "batch", "task", "attempt"))):
+        if task.get("terminal_removed"):
+            return f"terminal={address} state=absent status=- address=reused"
         problems.append(f"terminal identity mismatch: {address}")
+    elif task.get("terminal_removed"):
+        problems.append(f"terminal marked removed but still exists: {address}")
     return f"terminal={address} state={info['state']} status={info.get('status') or '-'}"
 
 
@@ -111,6 +126,9 @@ def describe(task, repo, main_ref, problems):
     wt_status = task["worktree_status"]
     if wt_status not in ("none", "created"):
         problems.append(f"worktree outcome unknown: {wt_status}")
+    for resource in ("worktree", "branch", "terminal"):
+        if task.get(resource + "_removing"):
+            problems.append(f"{resource}_removing: removal outcome unknown")
     if (any(bool(task[k]) != (wt_status != "none") for k in ("branch", "worktree"))
             or any(not isinstance(task.get(k + "_removed", False), bool)
                    for k in ("terminal", "branch", "worktree"))):

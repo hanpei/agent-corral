@@ -62,6 +62,16 @@ for marker in rebase-merge rebase-apply sequencer; do
     rmdir "$admin/$marker"
 done
 
+for flag in assume-unchanged skip-worktree; do
+    git -C "$wt" update-index "--$flag" tracked
+    expect 1 "tracked" "$wt" "$base"
+    echo hidden > "$wt/tracked"
+    expect 1 "tracked" "$wt" "$base"
+    echo base > "$wt/tracked"
+    git -C "$wt" update-index "--no-$flag" tracked
+    expect 0 "PASS verify" "$wt" "$base"
+done
+
 git config status.showUntrackedFiles no
 echo new > "$wt/untracked"
 expect 1 "untracked" "$wt" "$base"

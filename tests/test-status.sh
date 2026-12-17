@@ -28,7 +28,7 @@ data = json.loads(Path(os.environ["MOCK"]).read_text())
 args = sys.argv[1:]
 if os.getenv("FAIL") == args[0]:
     print("socket error", file=sys.stderr)
-    sys.exit(7)
+    sys.exit(int(os.getenv("CODE", "7")))
 if os.getenv("BAD") == args[0]:
     print(os.environ["OUTPUT"])
     sys.exit(0)
@@ -51,6 +51,8 @@ def git(*args, cwd=repo):
     return subprocess.check_output(["git", *args], cwd=cwd, env=env, text=True).strip()
 
 git("init", "-q", "--template=", "-b", "main")
+(repo / "tracked").write_text("base")
+git("add", "tracked")
 git("-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
     "commit", "-q", "--allow-empty", "-m", "base")
 base = git("rev-parse", "HEAD")
@@ -94,6 +96,17 @@ for field in ("task=A/2", "launch_status=launched", "terminal=t1", "state=live",
               "teardown=no"):
     assert field in row, field
 
+for flag in ("assume-unchanged", "skip-worktree"):
+    git("update-index", "--" + flag, "tracked", cwd=wt)
+    for content in ("base", "hidden"):
+        (wt / "tracked").write_text(content)
+        row, = check([record], {"t1": term}, "tracked")
+        assert "clean=no" in row and (wt / "tracked").read_text() == content
+    (wt / "tracked").write_text("base")
+    git("update-index", "--no-" + flag, "tracked", cwd=wt)
+    row, = check([record], {"t1": term})
+    assert "clean=yes" in row
+
 # Active work can be dirty and not yet merged. Both are observations.
 git("-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
     "commit", "-q", "--allow-empty", "-m", "candidate", cwd=wt)
@@ -110,6 +123,19 @@ removed = dict(missing, worktree_removed=True, branch_removed=True, terminal_rem
                torn_down_at="2026-01-01T00:00:00Z")
 row, = check([removed], {})
 assert "teardown=yes" in row and row.count("exists=no") == 2
+# Exit 3 only establishes absence for an individual get, never for ls.
+check([removed], {}, "hc ls exit=3", extra={"FAIL": "ls", "CODE": "3"})
+check([dict(record, worktree_removed=True, branch_removed=True, terminal_removed=True)],
+      {"t1": term}, "worktree marked removed", "branch marked removed", "terminal marked removed")
+check([dict(record, worktree_removing=True, branch_removing=True, terminal_removing=True)],
+      {"t1": term}, "worktree_removing", "branch_removing", "terminal_removing")
+check([dict(missing, worktree_removing=True)], {"t1": term},
+      "worktree_removing", "worktree missing", "branch missing")
+# A reused address is not evidence that the removed terminal survived.
+check([removed], {"t1": dict(term, created_ms=43)})
+check([removed], {"t1": dict(term, labels=labels | {"corral.batch": "other"})})
+check([dict(removed, worktree=str(wt / "new"))], {}, "worktree marked removed")
+check([removed], {"t1": {"address": "t1", "state": "live", "labels": labels}}, "identity")
 review = dict(record, task="R", terminal="t2", worktree_status="none", worktree=None, branch=None)
 review_term = dict(term, address="t2", labels=labels | {"corral.task": "R"}, state="finished")
 rows = check([review, removed], {"t2": review_term})

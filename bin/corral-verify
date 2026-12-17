@@ -44,6 +44,10 @@ def main():
                   cwd=checkout)
     if changes:
         raise ValueError(f"dirty checkout: {changes.splitlines()[0]}")
+    # Lowercase tags mean assume-unchanged, S means skip-worktree.
+    for entry in git("ls-files", "-v", "-z", cwd=checkout).split("\0"):
+        if entry[:1].islower() or entry.startswith("S "):
+            raise ValueError(f"assume-unchanged or skip-worktree: {entry[2:]!r}")
     print(f"PASS verify {candidate}")
 
 
