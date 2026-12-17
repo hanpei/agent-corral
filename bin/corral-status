@@ -74,6 +74,9 @@ def hc(*args):
             raise ValueError("invalid terminal list")
     elif not isinstance(data, dict) or not isinstance(data.get("state"), str) or not data["state"]:
         raise ValueError("invalid terminal details")
+    elif (data.get("address") != args[-1] or not isinstance(data.get("labels"), dict)
+          or type(data.get("created_ms")) is not int):
+        raise ValueError(f"invalid terminal identity: {args[-1]}")
     return data
 
 
@@ -92,18 +95,15 @@ def terminal(task, problems):
         if not task.get("terminal_removed"):
             problems.append(f"terminal missing: {address}")
         return f"terminal={address} state=absent status=-"
-    labels = info.get("labels")
-    if (not isinstance(labels, dict) or info.get("address", address) != address
-            or info.get("created_ms") is None):
-        problems.append(f"invalid terminal identity: {address}")
-    elif ((task.get("created_ms") is not None and info["created_ms"] != task["created_ms"])
-          or not matches_labels(task, labels)):
+    summary = f"terminal={address} state={info['state']} status={info.get('status') or '-'}"
+    if ((task.get("created_ms") is not None and info["created_ms"] != task["created_ms"])
+            or not matches_labels(task, info["labels"])):
         if task.get("terminal_removed"):
-            return f"terminal={address} state=absent status=- address=reused"
+            return f"{summary} address=reused"
         problems.append(f"terminal identity mismatch: {address}")
     elif task.get("terminal_removed"):
         problems.append(f"terminal marked removed but still exists: {address}")
-    return f"terminal={address} state={info['state']} status={info.get('status') or '-'}"
+    return summary
 
 
 def observe(task, problems, resource, *args):
@@ -149,6 +149,9 @@ def main():
     parser.add_argument("--main", default="main")
     args = parser.parse_args()
     repo = str(Path(git("rev-parse", "--show-toplevel")).resolve())
+    common = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir")).resolve()
+    if Path(git("rev-parse", "--absolute-git-dir")).resolve() != common:
+        raise ValueError("run corral-status from the project's main checkout, not a linked worktree")
     main_ref = args.main if args.main.startswith("refs/heads/") else "refs/heads/" + args.main
     if not args.run_dir.is_dir():
         raise ValueError(f"missing run directory: {args.run_dir}")
@@ -188,12 +191,27 @@ def main():
         except (OSError, ValueError) as error:
             issues.append(f"hc ls failed for batch={batch}: {error}")
             continue
-        for info in terms:
-            address = info["address"]
-            if any(info.get("created_ms") == task["created_ms"] and matches_labels(task, info.get("labels"))
-                   for task in active.get(address, ())):
-                continue
-            reason = f"unrecorded terminal: {address} batch={batch}"
+        for summary in terms:
+            address = summary["address"]
+            # ls has no identity fields. Recheck even known addresses in case of reuse.
+            try:
+                info = hc("get", "--json", address)
+            except (OSError, ValueError) as error:
+                reason = f"hc get {address} after ls failed: {error}"
+            else:
+                if info is None:
+                    continue
+                labels = info["labels"]
+                if not all(isinstance(labels.get(k), str) and labels[k]
+                           for k in ("corral.repo", "corral.batch")):
+                    reason = f"hc get {address} after ls invalid repository or batch label"
+                elif labels["corral.repo"] != repo or labels["corral.batch"] != batch:
+                    continue
+                elif any(info["created_ms"] == task["created_ms"] and matches_labels(task, labels)
+                         for task in active.get(address, ())):
+                    continue
+                else:
+                    reason = f"unrecorded terminal: {address} batch={batch}"
             # The same terminal may already have an identity or launch discrepancy.
             index = terminal_issues.get((batch, address))
             if index is None:

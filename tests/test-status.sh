@@ -39,8 +39,18 @@ if args[:2] == ["get", "--json"]:
 elif args[:3] == ["ls", "--all", "--json"]:
     repo = str(Path.cwd())
     assert args[3:] == ["--label", "corral.repo=" + repo, "--label", "corral.batch=batch"]
-    print(json.dumps([t for t in data.values() if t["labels"].get("corral.repo") == repo
-                      and t["labels"].get("corral.batch") == "batch"]))
+    if "AT_LS" in os.environ:
+        data = json.loads(os.environ["AT_LS"])
+        Path(os.environ["MOCK"]).write_text(os.environ["AT_LS"])
+    # hc ls returns summaries. Only hc get supplies identity fields.
+    summaries = [dict(address=t["address"], agent="sh", cwd=repo, parent="t0",
+                      state=t["state"], status=t.get("status", ""), template="fixture",
+                      turn=1, where="local")
+                 for t in data.values() if t["labels"].get("corral.repo") == repo
+                 and t["labels"].get("corral.batch") == "batch"]
+    print(json.dumps(dict(hidden_finished=0, terminals=summaries)))
+    if "AFTER_LS" in os.environ:
+        Path(os.environ["MOCK"]).write_text(os.environ["AFTER_LS"])
 else:
     Path(os.environ["MOCK"]).with_suffix(".unexpected").write_text(str(args))
     sys.exit("unexpected hc command: " + str(args))
@@ -90,11 +100,21 @@ def check(records, terms, *reasons, args=(), extra=None):
     assert len(rows) == len(records)
     return rows
 
+# An active recorded terminal must pass with an identity-free listing.
 row, = check([record], {"t1": term})
 for field in ("task=A/2", "launch_status=launched", "terminal=t1", "state=live", "status=working",
               f"worktree={wt} exists=yes HEAD={base} clean=yes", "branch=task/a exists=yes merged=yes",
               "teardown=no"):
     assert field in row, field
+
+empty = root / "empty" / "batch"
+empty.mkdir(parents=True)
+for directory in (empty, run):
+    result = subprocess.run([command, "--run-dir", directory], cwd=wt, env=env,
+                            capture_output=True, text=True)
+    print(result.stdout + result.stderr, end="", flush=True)
+    assert result.returncode == 1 and "main checkout" in result.stdout, result
+    assert "BLOCK status: 1 to reconcile" in result.stdout and "task=" not in result.stdout
 
 for flag in ("assume-unchanged", "skip-worktree"):
     git("update-index", "--" + flag, "tracked", cwd=wt)
@@ -134,6 +154,9 @@ check([dict(missing, worktree_removing=True)], {"t1": term},
 # A reused address is not evidence that the removed terminal survived.
 check([removed], {"t1": dict(term, created_ms=43)}, "unrecorded terminal")
 check([removed], {"t1": dict(term, labels=labels | {"corral.batch": "other"})})
+row, = check([removed], {"t1": dict(term, created_ms=43, state="finished", status="done")},
+             "unrecorded terminal")
+assert "state=finished status=done" in row and "address=reused" in row and "absent" not in row, row
 check([dict(removed, worktree=str(wt / "new"))], {}, "worktree marked removed")
 check([removed], {"t1": {"address": "t1", "state": "live", "labels": labels}}, "identity")
 review = dict(record, task="R", terminal="t2", worktree_status="none", worktree=None, branch=None)
@@ -149,7 +172,7 @@ check([removed], {"t1": term}, "terminal marked removed but still exists: t1 (un
 for changed in (replacement, dict(term, created_ms=43),
                 dict(term, labels=labels | {"corral.attempt": "3"})):
     check([record], {"t1": term}, "unrecorded terminal: t1",
-          extra={"BAD": "ls", "OUTPUT": json.dumps([changed])})
+          extra={"AFTER_LS": json.dumps({"t1": changed})})
 
 pending = dict(record, launch_status="pending", worktree_status="creating")
 del pending["terminal"], pending["created_ms"]
@@ -174,6 +197,16 @@ unrelated = dict(term, address="t8", labels=labels | {"corral.batch": "different
 check([record], {"t1": term, "t7": orphan, "t8": unrelated}, "unrecorded terminal: t7")
 check([], {"t7": orphan}, "unrecorded terminal: t7")
 check([], {"t8": unrelated})
+# A listed address may disappear or move to a different batch before get.
+check([], {"t7": orphan}, extra={"AFTER_LS": "{}"})
+check([], {"t7": orphan}, extra={"AFTER_LS": json.dumps({"t7": dict(unrelated, address="t7")})})
+check([], {"t7": orphan}, "hc get", extra={"FAIL": "get"})
+for bad_labels in ({}, labels | {"corral.repo": None}, labels | {"corral.batch": ""}):
+    check([], {"t7": orphan}, "hc get", extra={"AFTER_LS": json.dumps({
+        "t7": dict(orphan, labels=bad_labels)})})
+for output in ("{", "null", "{}", json.dumps(dict(orphan, address="wrong")),
+               json.dumps(dict(orphan, labels=None)), json.dumps(dict(orphan, created_ms=None))):
+    check([], {"t7": orphan}, "hc get", extra={"BAD": "get", "OUTPUT": output})
 
 # Fail closed without losing the other observations or subsequent rows.
 for action in ("get", "ls"):
@@ -197,7 +230,9 @@ check([dict(record, worktree_removed="false", worktree=str(root / "gone"))], {"t
       "invalid record")
 check([dict(record, created_ms=None)], {"t1": term}, "launch outcome unknown")
 check([record], {"t1": term}, "unrecorded terminal: t7",
-      extra={"BAD": "ls", "OUTPUT": json.dumps({"terminals": [orphan]})})
+      extra={"AT_LS": json.dumps({"t7": orphan})})
+# Restore the original mock terminal after the listing changed.
+state.write_text(json.dumps({"t1": term}))
 (tasks / "bad.json").write_text("{")
 for directory in (run, root / "absent"):
     result = subprocess.run([command, "--run-dir", directory], cwd=repo, env=env,
