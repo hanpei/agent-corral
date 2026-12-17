@@ -56,7 +56,7 @@ See [`workflow.md`](workflow.md) for details.
 | --- | :---: | --- |
 | `corral-ref-guard` | Yes | Install/uninstall the hook protecting `main` and `integration/*`. |
 | `corral-spawn` | Yes | Validate contract & base SHA, create worktree, atomically write JSON, and launch/verify a worker via `hc` (`--no-worktree` is for reviewers/verifiers only). |
-| `corral-scope` | No | Validate `Allowed paths:` in a contract, or check that `base..candidate` stays in scope. |
+| `corral-scope` | No | Validate `Allowed paths:` in a contract, check that `base..candidate` stays in scope (with a WARN for deletions and an empty diff), or check with `--disjoint` that parallel tickets' paths do not overlap. |
 | `corral-report` | No | Validate exact `base`/`candidate` SHAs, `verdict=PASS`, and the three required report sections. |
 | `corral-ff` | Yes | Verify target branch (`--ref` recommended), old SHA, and untracked/ignored collisions before `--ff-only`. |
 | `corral-teardown` | Yes | Verify terminal identity, `hc` session, clean worktree (no ignored files), and merge into main before removing one task's resources (never `--force`/`-D`). |

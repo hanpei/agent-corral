@@ -76,6 +76,13 @@ git rm -q docs/old.md
 chmod +x exact.md
 good=$(commit allowed-more)
 expect PASS allowed-more "$ticket" "$base" "$good"
+grep -qxF "WARN deleted: 'docs/old.md'" "$fixture/allowed-more.log"
+expect PASS empty-diff "$ticket" "$good" "$good"
+grep -qxF 'WARN empty diff: base equals candidate content' "$fixture/empty-diff.log"
+if grep -q '^WARN' "$fixture/external-contract.log"; then
+    echo "unexpected warning without deletions" >&2
+    exit 1
+fi
 # A dirty unapproved path cannot redefine the committed diff.
 echo dirty > outside.md
 expect PASS dirty-worktree "$ticket" "$base" "$good"
@@ -145,4 +152,26 @@ bad_block markdown-wrapper $'Allowed paths:\n- exact.md\n- `docs/`'
 bad_block control-character $'Allowed paths:\n- exact.md\v- docs/'
 expect PASS valid-contract --check-contract "$fixture/original-contract.md"
 expect BLOCK missing-contract --check-contract "$fixture/does-not-exist.md"
+
+# Parallel tickets: every pair of Allowed paths must be disjoint.
+disjoint() {
+    local verdict=$1 name=$2 n=0 tickets=()
+    shift 2
+    for paths in "$@"; do
+        n=$((n + 1))
+        printf 'Allowed paths:\n%s\n' "$paths" > "$fixture/$name-$n.md"
+        tickets+=("$fixture/$name-$n.md")
+    done
+    expect "$verdict" "disjoint-$name" --disjoint "${tickets[@]}"
+}
+disjoint PASS separate $'- src/a/\n- a.md' $'- src/b/\n- src/ab.md' '- docs/'
+disjoint PASS sibling-prefix '- src/a/' '- src/ab/'
+disjoint BLOCK same-file '- a.md' $'- b.md\n- a.md'
+disjoint BLOCK dir-contains-file '- src/' '- src/x.ts'
+disjoint BLOCK file-vs-child '- foo' '- foo/bar.ts'
+disjoint BLOCK case-only '- Src/X.ts' '- src/x.ts'
+disjoint BLOCK third-ticket '- a/' '- b/' '- a/deep/'
+disjoint BLOCK invalid-ticket '- a/' 'no list'
+disjoint BLOCK single-ticket '- a/'
+expect BLOCK disjoint-missing --disjoint "$fixture/does-not-exist.md" "$fixture/original-contract.md"
 echo "PASS scope fixtures; logs=$fixture"

@@ -6,6 +6,7 @@ import os
 import re
 import subprocess
 import sys
+import unicodedata
 
 
 class Block(Exception):
@@ -57,13 +58,39 @@ def matching(path, allowed):
     return any(path.startswith(p) if p.endswith(b"/") else path == p for p in allowed)
 
 
+def overlap(a, b):
+    # Case- and normalization-insensitive like default macOS volumes; a file and
+    # a path under it also collide, since one ticket would turn it into a directory.
+    a, b = (unicodedata.normalize("NFC", os.fsdecode(p)).casefold().rstrip("/") for p in (a, b))
+    return a == b or a.startswith(b + "/") or b.startswith(a + "/")
+
+
+def check_disjoint(tickets):
+    require(len(tickets) >= 2, "--disjoint needs at least two tickets")
+    lists = []
+    for ticket in tickets:
+        with open(ticket, "rb") as contract:
+            lists.append((ticket, allowed_paths(contract.read())))
+    for i, (ticket_a, paths_a) in enumerate(lists):
+        for ticket_b, paths_b in lists[i + 1:]:
+            for a in paths_a:
+                for b in paths_b:
+                    require(not overlap(a, b),
+                            f"overlap: {ticket_a}: {os.fsdecode(a)!r} vs {ticket_b}: {os.fsdecode(b)!r}")
+    print(f"PASS scope disjoint tickets={len(tickets)}")
+
+
 def main():
     if len(sys.argv) == 3 and sys.argv[1] == "--check-contract":
         with open(sys.argv[2], "rb") as contract:
             allowed_paths(contract.read())
         print("PASS scope contract")
         return
-    require(len(sys.argv) == 4, "usage: corral-scope <ticket> <base> <candidate> | --check-contract <ticket>")
+    if len(sys.argv) >= 2 and sys.argv[1] == "--disjoint":
+        check_disjoint(sys.argv[2:])
+        return
+    require(len(sys.argv) == 4,
+            "usage: corral-scope <ticket> <base> <candidate> | --check-contract <ticket> | --disjoint <ticket> <ticket>...")
     ticket, base, candidate = sys.argv[1:]
     for sha in (base, candidate):
         require(re.fullmatch(r"[0-9a-f]{40}", sha), f"expected full commit ID: {sha!r}")
@@ -72,12 +99,18 @@ def main():
     git("merge-base", "--is-ancestor", base, candidate)
     with open(ticket, "rb") as contract:
         allowed = allowed_paths(contract.read())
-    changed = git("diff", "--name-only", "-z", "--no-renames", "--no-ext-diff",
-                  "--no-textconv", "--ignore-submodules=none", "--no-relative",
-                  base, candidate, "--").split(b"\0")
-    for path in changed:
-        if path:
-            require(matching(path, allowed), f"out of scope: {os.fsdecode(path)!r}")
+    fields = git("diff", "--name-status", "-z", "--no-renames", "--no-ext-diff",
+                 "--no-textconv", "--ignore-submodules=none", "--no-relative",
+                 base, candidate, "--").split(b"\0")
+    changed = list(zip(fields[0:-1:2], fields[1::2]))
+    for _, path in changed:
+        require(matching(path, allowed), f"out of scope: {os.fsdecode(path)!r}")
+    # Advisory only: a human checks deletions (e.g. removed tests) and an empty diff (wrong SHA?).
+    if not changed:
+        print("WARN empty diff: base equals candidate content")
+    for status, path in changed:
+        if status == b"D":
+            print(f"WARN deleted: {os.fsdecode(path)!r}")
     print("PASS scope")
 
 
