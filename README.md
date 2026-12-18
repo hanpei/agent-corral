@@ -22,22 +22,23 @@
 
 ## 开始一批任务
 
-在已接入的项目里开两个长期会话，你只和 Lead 对话：
+在已接入的项目里开一个 agent 作 **Lead**，你只和它对话。把需求发给它：
 
-1. **Orchestrator**：它要建 worktree、合并分支，所以除项目目录外，还要能写仓外工作目录和 `.git`。以 Codex 为例，在项目根目录运行：
+```text
+用 Herdr 编排完成：<需求>。你是 Lead。
+先和我确认范围和验收标准；我同意后按 agent-corral README「开始一批任务」拉起 Orchestrator，把批准的需求发给它，并让它先读 agent-corral 的 workflow.md 和本项目 profile，派 worker 时用自己的终端地址作 --parent，有结果或卡住时用 hc send 报告给你。
+```
 
-   ```sh
-   worktrees=/path/to/worktrees/my-project   # profile 中的 worktree 根
-   mkdir -p "$worktrees"
-   codex --no-daemon --add-dir "$worktrees" --add-dir "$PWD/.git"
-   ```
+**Orchestrator** 要建 worktree、合并分支，所以除项目目录外，还要能写仓外工作目录和 `.git`。Lead 在项目根目录这样拉起它（以 Codex 为例）：
 
-2. **Lead**：在同一项目打开另一个 agent，把需求和 Orchestrator 的终端地址（用 `hc ls --table` 查看）发给它：
+```sh
+worktrees=/path/to/worktrees/my-project   # profile 中的 worktree 根
+mkdir -p "$worktrees"
+hc run --bg --json --cwd "$PWD" --outlive-parent --no-notify \
+  codex --no-daemon --add-dir "$worktrees" --add-dir "$PWD/.git"
+```
 
-   ```text
-   用 Herdr 编排完成：<需求>。你是 Lead，Orchestrator 的终端是 <地址>。
-   先和我确认范围和验收标准；我同意后再发给 Orchestrator，并让它先读 agent-corral 的 workflow.md 和本项目 profile，派 worker 时用自己的终端地址作 --parent，有结果或卡住时用 hc send 报告给你。
-   ```
+返回的终端地址用于 `hc send`；`--outlive-parent` 让 Orchestrator 在 Lead 退出后继续运行。Lead 只用这条命令或你给的启动方式，不自行增减权限参数；信任或权限对话框交你确认。也可以自己先开好 Orchestrator（去掉 `hc run` 那一行前缀直接运行 `codex ...`），把它的终端地址（`hc ls --table`）告诉 Lead。
 
 ## 角色概览
 

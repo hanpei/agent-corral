@@ -22,22 +22,23 @@ To install manually, follow the same `INSTALL.md`.
 
 ## Start a Batch
 
-Open two long-lived sessions in an opted-in project; you only talk to the Lead:
+Open one agent in an opted-in project as the **Lead**; you only talk to it. Send it your request:
 
-1. **Orchestrator**: It creates worktrees and merges branches, so besides the project folder it needs write access to the external workspace and `.git`. With Codex, for example, run this from the project root:
+```text
+Use Herdr orchestration to do this: <request>. You are the Lead.
+Agree on scope and acceptance criteria with me first. Once I approve, start the Orchestrator as described in agent-corral's README "Start a Batch", send it the approved work, and tell it to read agent-corral's workflow.md and this project's profile first, pass its own terminal address as --parent when spawning workers, and report to you with hc send when it finishes or gets stuck.
+```
 
-   ```sh
-   worktrees=/path/to/worktrees/my-project   # the worktree root in your profile
-   mkdir -p "$worktrees"
-   codex --no-daemon --add-dir "$worktrees" --add-dir "$PWD/.git"
-   ```
+The **Orchestrator** creates worktrees and merges branches, so besides the project folder it needs write access to the external workspace and `.git`. The Lead starts it from the project root (Codex, for example):
 
-2. **Lead**: Open another agent in the same project and send it your request with the Orchestrator's terminal address (see `hc ls --table`):
+```sh
+worktrees=/path/to/worktrees/my-project   # the worktree root in your profile
+mkdir -p "$worktrees"
+hc run --bg --json --cwd "$PWD" --outlive-parent --no-notify \
+  codex --no-daemon --add-dir "$worktrees" --add-dir "$PWD/.git"
+```
 
-   ```text
-   Use Herdr orchestration to do this: <request>. You are the Lead; the Orchestrator's terminal is <address>.
-   Agree on scope and acceptance criteria with me first. Once I approve, send the work to the Orchestrator and tell it to read agent-corral's workflow.md and this project's profile first, pass its own terminal address as --parent when spawning workers, and report to you with hc send when it finishes or gets stuck.
-   ```
+Use the returned terminal address with `hc send`; `--outlive-parent` keeps the Orchestrator running after the Lead exits. The Lead uses only this command or a launch method you provide, without adding or dropping permission flags, and leaves trust or permission dialogs to you. You can also start the Orchestrator yourself (run the `codex ...` line directly, without the `hc run` prefix) and give the Lead its terminal address (`hc ls --table`).
 
 ## Roles at a Glance
 
