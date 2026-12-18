@@ -44,8 +44,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--worktrees", required=True, help="the profile's worktree root (absolute path)")
     p.add_argument("--message-file", help="approved work; its absolute path is sent once the Orchestrator is ready")
-    p.add_argument("--lead", default=os.environ.get("HC_TERMINAL_ID"),
-                   help="the Lead's terminal, named in the message; default: $HC_TERMINAL_ID")
+    p.add_argument("--parent", default=os.environ.get("HC_TERMINAL_ID"), help="default: $HC_TERMINAL_ID")
     p.add_argument("--timeout", type=float, default=120, help="seconds to wait for readiness")
     a = p.parse_args()
 
@@ -56,8 +55,8 @@ def main():
     if not any(f.is_file() and b"agent-corral: enabled" in f.read_bytes().split(b"\n")
                for f in (repo / "docs/agents" / n for n in ("workflow-profile.md", "orchestration.md"))):
         raise ValueError("agent-corral not enabled in this project")
-    if not a.lead:
-        raise ValueError("no Lead terminal: run inside Herdr or pass --lead")
+    if not a.parent:
+        raise ValueError("no parent terminal: run inside Herdr or pass --parent")
     if not os.path.isabs(a.worktrees):
         raise ValueError("--worktrees must be an absolute path")
     if not math.isfinite(a.timeout) or a.timeout < 0:
@@ -68,11 +67,10 @@ def main():
         path = Path(a.message_file).resolve()
         if not path.is_file() or not path.read_text(encoding="utf-8").strip():
             raise ValueError(f"message file missing or empty: {path}")
-        message = f"Read {path} and follow it. The Lead's terminal is {a.lead}."
+        message = f"Read {path} and follow it."
 
     labels = {"corral.role": "orchestrator", "corral.repo": str(repo)}
     label_args = [arg for k, v in labels.items() for arg in ("--label", f"{k}={v}")]
-    # No parent: the Orchestrator sits beside the Lead, not under it, and outlives it.
     # Hold a lock from the duplicate check until the labelled terminal exists.
     with open(common / "corral-orchestrator.lock", "w") as lock:
         try:
@@ -87,7 +85,8 @@ def main():
             found = " ".join(t["address"] for t in running)
             raise ValueError(f"an Orchestrator is already running for this project: {found}")
         worktrees.mkdir(parents=True, exist_ok=True)
-        info = hc("run", "--bg", "--json", "--cwd", str(repo), "--no-parent", *label_args, "codex", "--no-daemon",
+        info = hc("run", "--bg", "--json", "--cwd", str(repo), "--parent", a.parent, "--outlive-parent",
+                  "--no-notify", *label_args, "codex", "--no-daemon",
                   "--add-dir", str(worktrees), "--add-dir", str(common))
     address = info.get("address")
     if not isinstance(address, str) or not address:
