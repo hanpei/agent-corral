@@ -118,6 +118,13 @@ out, log = run("BLOCK", "reused-during-retry", *wt, "--message-file", str(messag
                unsettled=99, created=[1, 1, 2])
 assert "not the Orchestrator just started" in out and [c[0] for c in log].count("send") == 1, log
 
+out, log = run("BLOCK", "error-before-send", *wt, "--message-file", str(message), statuses=("idle", "error"))
+assert "t5 is error" in out and "send" not in [c[0] for c in log], log
+
+out, log = run("BLOCK", "list-hint", *wt, "--message-file", str(message), statuses=("idle",), unsettled=99,
+               send_error=dict(error=dict(kind="unavailable", hint=["nothing was typed"])))
+assert [c[0] for c in log].count("send") == 1, log
+
 out, log = run("BLOCK", "null-error", *wt, "--message-file", str(message), statuses=("idle",),
                unsettled=99, send_error=dict(error=None))
 assert "Traceback" not in out and [c[0] for c in log].count("send") == 1, log

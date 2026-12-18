@@ -22,8 +22,9 @@ def not_typed(result):
     except json.JSONDecodeError:
         return False
     error = error.get("error") if isinstance(error, dict) else None
+    hint = error.get("hint") if isinstance(error, dict) else None
     return (isinstance(error, dict) and error.get("kind") == "unavailable"
-            and "nothing was typed" in str(error.get("hint")))
+            and isinstance(hint, str) and "nothing was typed" in hint)
 
 
 def hc(*args, result=None):
@@ -103,18 +104,15 @@ def main():
                 or type(detail.get("created_ms")) is not int or created not in (None, detail["created_ms"])):
             raise ValueError(f"terminal {address} is not the Orchestrator just started")
         created = detail["created_ms"]
-        return detail
-
-    while True:
-        detail = observe()
         status = detail.get("status") if isinstance(detail.get("status"), dict) else {}
         if detail.get("state") != "live":
             raise ValueError(f"Orchestrator {address} is no longer running: state={detail.get('state')}")
-        if status.get("state") in ("idle", "done"):
-            break
         if status.get("state") in ("blocked", "error"):
             raise ValueError(f"Orchestrator {address} is {status['state']}: read the terminal; "
                              "leave trust or permission dialogs to the user")
+        return status.get("state") in ("idle", "done")
+
+    while not observe():
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise ValueError(f"Orchestrator {address} not ready after {a.timeout:g}s: read the terminal")
@@ -124,16 +122,17 @@ def main():
             time.sleep(0.2)
 
     if message:
+        result = None
         while True:
-            # Recheck identity before every attempt: the address must still be this Orchestrator.
-            if observe().get("state") != "live":
-                raise ValueError(f"Orchestrator {address} is no longer running")
+            # Before every attempt, the address must still be this Orchestrator, ready for work.
+            if not observe():
+                raise ValueError(f"Orchestrator {address} stopped being ready before the message was sent")
+            if result and time.monotonic() >= deadline:
+                break
             result = subprocess.run(["hc", "send", "--json", address, message], capture_output=True, text=True)
             if not (result.returncode and not_typed(result) and time.monotonic() < deadline):
                 break
             time.sleep(min(1, max(0, deadline - time.monotonic())))
-            if time.monotonic() >= deadline:
-                break
         sent = hc("send", result=result)
         if sent.get("started") is not True:
             raise ValueError(f"message to Orchestrator {address} not started: {sent}; read the terminal; "
