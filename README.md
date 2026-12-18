@@ -54,7 +54,7 @@ corral-orchestrator --worktrees /path/to/worktrees/my-project --message-file <�
 | --- | :---: | --- |
 | `corral-ref-guard` | 是 | 安装/卸载保护 `main` 与 `integration/*` 的 hook。 |
 | `corral-orchestrator` | 是 | 在主 checkout 用固定参数启动本项目的 Orchestrator，查重、等就绪，可选发送需求文件路径并核实送达。 |
-| `corral-spawn` | 是 | 校验合同与 base SHA，建 worktree，原子记 JSON 并经 `hc` 派发与核验 worker（`--no-worktree` 仅限 reviewer/verifier）。 |
+| `corral-spawn` | 是 | 校验合同与 base SHA，建 worktree，原子记 JSON 并经 `hc` 派发与核验 worker（`--no-worktree` 仅限 reviewer/verifier）；`--resend` 为首消息未送达的任务补发一次。 |
 | `corral-status` | 否 | 只读核对本批任务记录与 Git、`hc` 实况，逐项列出需要对账的差异。 |
 | `corral-verify` | 否 | 核对本仓 checkout 根目录的 HEAD 与候选完整 SHA，检查未完成的 Git 操作和工作区改动（允许 ignored 文件）。 |
 | `corral-scope` | 否 | 校验合同 `Allowed paths:`，核对 `base..candidate` 改动是否在允许路径内（删除与空 diff 给出 WARN），或用 `--disjoint` 核对并行票路径互不相交。 |
@@ -82,7 +82,8 @@ worker 报告可先写入沙箱已授权写根，再由 Orchestrator 归档到 `
 - **更新稳定副本**：所有接入项目均无活跃批次时更新到已验证提交（每批在 `STATE.md` 记该 SHA）；若新增 `corral-*` 命令，重跑 `./install.sh`。副本中没有 `INSTALL.md` 说明版本较旧，也不支持 `--uninstall`，先更新再安装或卸载。
 - **Hook 有变**：先用旧版在各接入项目 `corral-ref-guard uninstall`，再更新稳定副本，最后 `corral-ref-guard install`。
 - **更换安装位置**：先在旧副本运行 `./install.sh --uninstall`，再从新副本运行 `./install.sh`，并同步更新各接入项目 `AGENTS.md` 中的稳定副本路径。
-- **首消息未启动**：`sent=false` 读终端确认未到达；`sent=true` 且 `started=false`（信任对话框只是可能原因，并非已证实）读终端确认未启动。解除阻碍后，只补发一次原消息并核实，不要重新派发 worker。
+- **首消息未启动**：`sent=false` 读终端确认未到达；`sent=true` 且 `started=false`（信任对话框只是可能原因，并非已证实）读终端确认未启动。解除阻碍后，用 `corral-spawn --resend --run-dir "$run" --task <id> --attempt <n>` 补发一次原消息：它核对终端身份、只允许一次并更新任务记录（不要手动 `hc send`，否则记录停在 incomplete）。不要重新派发 worker。
+- **不支持的情况**：sparse checkout 的 skip-worktree 标志会被 `corral-verify`/`corral-status` 当作未提交改动而 BLOCK，验收请用完整 checkout；`corral-status` 须在启动该批的主 checkout 中运行，另一个独立 clone 认不出该批的终端。
 
 ## 卸载
 

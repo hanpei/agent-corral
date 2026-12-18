@@ -43,7 +43,89 @@ def write_json(path, data, exclusive=False):
         tmp.unlink(missing_ok=True)
 
 
+def require_enabled(repo):
+    if not any(f.is_file() and b"agent-corral: enabled" in f.read_bytes().split(b"\n")
+               for f in (repo / "docs/agents" / n for n in ("workflow-profile.md", "orchestration.md"))):
+        raise ValueError("agent-corral not enabled in this project")
+
+
+def not_typed(result):
+    # hc refuses a send to an agent whose output has not settled, without typing anything.
+    try:
+        data = json.loads(result.stderr or result.stdout)
+    except json.JSONDecodeError:
+        return False
+    error = data.get("error") if isinstance(data, dict) else None
+    hint = error.get("hint") if isinstance(error, dict) else None
+    return (isinstance(error, dict) and error.get("kind") == "unavailable"
+            and isinstance(hint, str) and "nothing was typed" in hint)
+
+
+def resend():
+    p = argparse.ArgumentParser(description="Resend a task's first message once, after its delivery failed.")
+    p.add_argument("--resend", action="store_true", required=True)
+    p.add_argument("--run-dir", required=True)
+    p.add_argument("--task", required=True)
+    p.add_argument("--attempt", type=int, default=1)
+    a = p.parse_args()
+    repo = Path(git("rev-parse", "--show-toplevel")).resolve()
+    require_enabled(repo)
+    if a.attempt < 1 or not re.fullmatch("[A-Za-z0-9_-][A-Za-z0-9_.-]*", a.task):
+        raise ValueError("invalid task or attempt")
+    meta = Path(a.run_dir).resolve() / "tasks" / f"{a.task}-{a.attempt}.json"
+    task = json.loads(meta.read_text())
+    if (task["repo"], task["task"], task["attempt"]) != (str(repo), a.task, a.attempt):
+        raise ValueError("task record does not belong to this project/task/attempt")
+    if task.get("launch_status") != "incomplete":
+        raise ValueError(f"only an incomplete launch can be resent: launch_status={task.get('launch_status')}")
+    if "resend_status" in task:
+        raise ValueError(f"first message already resent once: resend_status={task['resend_status']}; see {meta}")
+    if task.get("torn_down_at") or task.get("terminal_removed"):
+        raise ValueError(f"task already torn down: {meta}")
+    if not task.get("message") or not task.get("terminal") or task.get("created_ms") is None:
+        raise ValueError(f"record lacks the first message or terminal identity; resend by hand: {meta}")
+    if task.get("hc_env") != {k: os.environ.get(k) for k in ("HC_SOCKET", "HC_SESSION")}:
+        raise ValueError("hc session/socket mismatch")
+    address = task["terminal"]
+    inspect = subprocess.run(["hc", "get", "--json", address], capture_output=True, text=True)
+    if inspect.returncode:
+        raise ValueError(f"hc get {address} failed (exit={inspect.returncode}): {inspect.stderr.strip()}")
+    detail = json.loads(inspect.stdout)
+    labels = detail.get("labels") if isinstance(detail, dict) else None
+    if (not isinstance(labels, dict) or detail.get("created_ms") != task["created_ms"]
+            or any(labels.get("corral." + k) != str(task[k]) for k in ("repo", "batch", "task", "attempt"))):
+        raise ValueError(f"terminal {address} is not this task's terminal")
+    status = detail.get("status") if isinstance(detail.get("status"), dict) else {}
+    if detail.get("state") != "live" or status.get("state") in ("blocked", "error"):
+        raise ValueError(f"terminal {address} is not ready (state={detail.get('state')} status={status.get('state')}); "
+                         "clear the blocker first")
+
+    # Mark before sending, so a crash mid-send cannot lead to a second resend.
+    task["resend_status"] = "sending"
+    write_json(meta, task)
+    result = subprocess.run(["hc", "send", "--json", address, task["message"]], capture_output=True, text=True)
+    if result.returncode and not_typed(result):
+        del task["resend_status"]
+        write_json(meta, task)
+        raise ValueError(f"hc typed nothing into {address}; run --resend again once it settles")
+    try:
+        sent = json.loads(result.stdout) if not result.returncode else None
+    except json.JSONDecodeError:
+        sent = None
+    if isinstance(sent, dict) and sent.get("started") is True:
+        task.update(resend_status="launched", resend=sent, launch_status="launched")
+        write_json(meta, task)
+        print(f"PASS resend {address} {meta}")
+        return
+    task.update(resend_status="failed" if isinstance(sent, dict) else "unknown", resend=sent)
+    write_json(meta, task)
+    raise ValueError(f"resend to {address} not started (exit={result.returncode}): "
+                     f"{(result.stdout or result.stderr).strip()}; see {meta}")
+
+
 def main():
+    if "--resend" in sys.argv[1:]:
+        return resend()
     p = argparse.ArgumentParser(description=__doc__)
     for name in ("run-dir", "batch", "task", "contract", "template", "parent", "base"):
         p.add_argument("--" + name, required=True)
@@ -55,9 +137,7 @@ def main():
     a = p.parse_args()
 
     repo = Path(git("rev-parse", "--show-toplevel")).resolve()
-    if not any(f.is_file() and b"agent-corral: enabled" in f.read_bytes().split(b"\n")
-               for f in (repo / "docs/agents" / n for n in ("workflow-profile.md", "orchestration.md"))):
-        raise ValueError("agent-corral not enabled in this project")
+    require_enabled(repo)
     if not re.fullmatch("[0-9a-f]{40}", a.base) or git("rev-parse", "--verify", a.base + "^{commit}") != a.base:
         raise ValueError("base must be a full commit SHA")
     if a.attempt < 1 or any(not re.fullmatch("[A-Za-z0-9_-][A-Za-z0-9_.-]*", s) for s in (a.task, a.batch)):
@@ -107,7 +187,7 @@ def main():
 
     message = a.message or f"Contract: {contract}; base: {a.base}; branch: {branch or '(none)'}; run: {run}"
     labels = [arg for k in ("repo", "batch", "task", "attempt") for arg in ("--label", f"corral.{k}={task[k]}")]
-    task["launch_status"] = "launching"
+    task.update(message=message, launch_status="launching")
     write_json(meta, task)
     launch = subprocess.run(["hc", "run", "--bg", "--json", "--cwd", str(cwd), "--parent", a.parent,
                              "--outlive-parent", "--no-notify", *labels, a.template, message],
@@ -158,6 +238,6 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
         print(f"BLOCK spawn: {error}", file=sys.stderr)
         sys.exit(1)

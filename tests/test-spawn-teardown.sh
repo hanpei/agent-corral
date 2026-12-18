@@ -71,6 +71,15 @@ elif args[0] == "get":
         fail("not_found", 3)
     save()
     print(json.dumps(state["terms"][args[-1]]))
+elif args[0] == "send":
+    if state.get("send_unsettled"):
+        state["send_unsettled"] -= 1
+        save()
+        print(json.dumps({"error": {"kind": "unavailable", "message": "still starting",
+                                    "hint": "nothing was typed; check hc read, then retry"}}), file=sys.stderr)
+        sys.exit(5)
+    save()
+    print(json.dumps({"started": state.get("send_started", True), "status": "idle", "turn": 1}))
 elif args[0] == "kill":
     state["terms"][args[-1]]["state"] = "finished"
     save()
@@ -393,5 +402,64 @@ teardown("F", ok=False, contains="launch outcome unknown")
 assert Path(f_rec["worktree"]).is_dir()
 git(repo, "worktree", "remove", f_rec["worktree"])
 git(repo, "branch", "-d", f_rec["branch"])
+
+# A failed first message can be resent once, to the recorded terminal only, and the record follows.
+def resend(task, attempt=1, **kwargs):
+    return command(repo, "corral-spawn", "--resend", "--run-dir", run, "--task", task,
+                   "--attempt", attempt, **kwargs)
+
+def sends():
+    return [c for c in state()["calls"] if c[0] == "send"]
+
+data = state()
+data["started"] = False
+change_state(data)
+spawn("G", commit=cand_c, ok=False, contains="delivery incomplete")
+g = record("G")
+assert g["launch_status"] == "incomplete" and str(contract) in g["message"]
+resend("A", ok=False, contains="only an incomplete launch")
+data = state()
+data["started"] = True
+data["send_unsettled"] = 1
+change_state(data)
+resend("G", ok=False, contains="typed nothing")
+assert "resend_status" not in record("G")
+resend("G", contains="PASS resend")
+g = record("G")
+assert g["launch_status"] == "launched" and g["resend_status"] == "launched"
+assert sends()[-1] == ["send", "--json", g["terminal"], g["message"]] and len(sends()) == 2
+resend("G", ok=False, contains="only an incomplete launch")
+assert len(sends()) == 2
+teardown("G", contains="PASS teardown")
+
+data = state()
+data["started"] = False
+change_state(data)
+spawn("H", commit=cand_c, ok=False, contains="delivery incomplete")
+h = record("H")
+data = state()
+term_h = data["terms"][h["terminal"]]
+for change, reason in ((dict(created_ms=1), "not this task's terminal"),
+                       (dict(labels={}), "not this task's terminal"),
+                       (dict(status={"state": "blocked"}), "not ready"),
+                       (dict(state="finished"), "not ready")):
+    data["terms"][h["terminal"]] = term_h | change
+    change_state(data)
+    resend("H", ok=False, contains=reason)
+    data = state()
+assert "resend_status" not in record("H") and len(sends()) == 2
+data["terms"][h["terminal"]] = term_h
+data["send_started"] = False
+change_state(data)
+resend("H", ok=False, contains="not started")
+assert record("H")["resend_status"] == "failed" and record("H")["launch_status"] == "incomplete"
+resend("H", ok=False, contains="already resent once")
+assert len(sends()) == 3
+data = state()
+data["send_started"] = True
+data["started"] = True
+change_state(data)
+teardown("H", contains="PASS teardown")
+resend("H", ok=False, contains="already resent once")
 print("PASS spawn/teardown fixtures")
 PY

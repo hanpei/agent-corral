@@ -54,7 +54,7 @@ See [`workflow.md`](workflow.md) for details.
 | --- | :---: | --- |
 | `corral-ref-guard` | Yes | Install/uninstall the hook protecting `main` and `integration/*`. |
 | `corral-orchestrator` | Yes | From the main checkout, start this project's Orchestrator with fixed flags, refuse duplicates, wait until ready, and optionally send it the approved-work file path and verify delivery. |
-| `corral-spawn` | Yes | Validate contract & base SHA, create worktree, atomically write JSON, and launch/verify a worker via `hc` (`--no-worktree` is for reviewers/verifiers only). |
+| `corral-spawn` | Yes | Validate contract & base SHA, create worktree, atomically write JSON, and launch/verify a worker via `hc` (`--no-worktree` is for reviewers/verifiers only); `--resend` resends an undelivered first message once. |
 | `corral-status` | No | Compare batch records with Git and `hc` without changing resources. List each discrepancy to reconcile. |
 | `corral-verify` | No | Check that a checkout root in this repository is at the full candidate SHA, with no pending Git operation or local changes (ignored files allowed). |
 | `corral-scope` | No | Validate `Allowed paths:` in a contract, check that `base..candidate` stays in scope (with a WARN for deletions and an empty diff), or check with `--disjoint` that parallel tickets' paths do not overlap. |
@@ -82,7 +82,8 @@ Workers may write reports to another sandbox-authorized root before the Orchestr
 - **Updating the stable clone**: Update to a verified commit only when no opted-in project has an active batch (record the SHA in `STATE.md`); re-run `./install.sh` if new `corral-*` commands were added. A clone without `INSTALL.md` is an older version that does not support `--uninstall`; update it before installing or uninstalling.
 - **Hook changes**: Run `corral-ref-guard uninstall` in every opted-in project with the old version first, update the stable clone, then run `corral-ref-guard install`.
 - **Moving the install location**: Run `./install.sh --uninstall` from the old clone, then run `./install.sh` from the new clone and update the stable-clone path in each opted-in project's `AGENTS.md`.
-- **First message did not start**: For `sent=false`, read the terminal to confirm it never arrived; for `sent=true` and `started=false` (a trust dialog is only a possible cause, not confirmed), read the terminal to confirm it has not started. Clear any blocker, resend once, and verify—never spawn a duplicate.
+- **First message did not start**: For `sent=false`, read the terminal to confirm it never arrived; for `sent=true` and `started=false` (a trust dialog is only a possible cause, not confirmed), read the terminal to confirm it has not started. Clear any blocker, then resend the original message once with `corral-spawn --resend --run-dir "$run" --task <id> --attempt <n>`: it checks the terminal identity, allows one resend and updates the task record (a manual `hc send` leaves the record incomplete). Never spawn a duplicate.
+- **Unsupported setups**: `corral-verify` and `corral-status` treat skip-worktree flags from a sparse checkout as uncommitted changes and BLOCK, so verify in a full checkout. Run `corral-status` from the main checkout that started the batch; a separate clone cannot recognize the batch's terminals.
 
 ## Uninstall
 
