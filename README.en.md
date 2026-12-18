@@ -34,11 +34,13 @@ The **Orchestrator** creates worktrees and merges branches, so besides the proje
 ```sh
 worktrees=/path/to/worktrees/my-project   # the worktree root in your profile
 mkdir -p "$worktrees"
-hc run --bg --json --cwd "$PWD" --outlive-parent --no-notify \
+hc run --bg --json --cwd "$PWD" --parent "$HC_TERMINAL_ID" --outlive-parent --no-notify \
   codex --no-daemon --add-dir "$worktrees" --add-dir "$PWD/.git"
+hc wait <address>                 # the returned terminal address; wait until it is ready
+hc send <address> "<approved work>"
 ```
 
-Use the returned terminal address with `hc send`; `--outlive-parent` keeps the Orchestrator running after the Lead exits. The Lead uses only this command or a launch method you provide, without adding or dropping permission flags, and leaves trust or permission dialogs to you. You can also start the Orchestrator yourself (run the `codex ...` line directly, without the `hc run` prefix) and give the Lead its terminal address (`hc ls --table`).
+An agent that is still starting can drop messages, so `hc wait` before `hc send`; if `hc send` returns `started=false`, read the terminal, clear the blocker and resend once, without starting another Orchestrator. `--outlive-parent` keeps the Orchestrator running after the Lead exits. The Lead uses only this command or a launch method you provide, without adding or dropping permission flags, and leaves trust or permission dialogs to you. You can also start the Orchestrator yourself (run the `codex ...` line directly, without the `hc run` prefix) and give the Lead its terminal address (`hc ls --table`).
 
 ## Roles at a Glance
 

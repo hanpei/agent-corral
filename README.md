@@ -34,11 +34,13 @@
 ```sh
 worktrees=/path/to/worktrees/my-project   # profile 中的 worktree 根
 mkdir -p "$worktrees"
-hc run --bg --json --cwd "$PWD" --outlive-parent --no-notify \
+hc run --bg --json --cwd "$PWD" --parent "$HC_TERMINAL_ID" --outlive-parent --no-notify \
   codex --no-daemon --add-dir "$worktrees" --add-dir "$PWD/.git"
+hc wait <地址>                    # 返回的终端地址；等它就绪再发
+hc send <地址> "<批准的需求>"
 ```
 
-返回的终端地址用于 `hc send`；`--outlive-parent` 让 Orchestrator 在 Lead 退出后继续运行。Lead 只用这条命令或你给的启动方式，不自行增减权限参数；信任或权限对话框交你确认。也可以自己先开好 Orchestrator（去掉 `hc run` 那一行前缀直接运行 `codex ...`），把它的终端地址（`hc ls --table`）告诉 Lead。
+启动中的 agent 可能丢消息，所以先 `hc wait` 再 `hc send`；`hc send` 返回 `started=false` 时读终端确认，解除阻碍后只补发一次，不重复拉起 Orchestrator。`--outlive-parent` 让 Orchestrator 在 Lead 退出后继续运行。Lead 只用这条命令或你给的启动方式，不自行增减权限参数；信任或权限对话框交你确认。也可以自己先开好 Orchestrator（去掉 `hc run` 那一行前缀直接运行 `codex ...`），把它的终端地址（`hc ls --table`）告诉 Lead。
 
 ## 角色概览
 
