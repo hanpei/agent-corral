@@ -89,8 +89,8 @@ def main():
                   "--no-notify", *label_args, "codex", "--no-daemon",
                   "--add-dir", str(worktrees), "--add-dir", str(common))
     address = info.get("address")
-    if not address:
-        raise ValueError(f"hc run returned no address: {info}")
+    if not isinstance(address, str) or not address:
+        raise ValueError(f"hc run returned no usable address: {info}; check hc ls for a terminal it may have started")
 
     # A plain launch is not ready until the agent reports; a message to the caller can end hc wait early.
     deadline = time.monotonic() + a.timeout

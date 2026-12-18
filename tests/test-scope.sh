@@ -183,4 +183,18 @@ disjoint BLOCK third-ticket '- a/' '- b/' '- a/deep/'
 disjoint BLOCK invalid-ticket '- a/' 'no list'
 disjoint BLOCK single-ticket '- a/'
 expect BLOCK disjoint-missing --disjoint "$fixture/does-not-exist.md" "$fixture/original-contract.md"
+# git diff output that is not whole <status> NUL <path> NUL records must block, not be truncated.
+cp "$fixture/original-contract.md" "$ticket"
+real_git=$(command -v git)
+mkdir -p "$fixture/shim"
+cat > "$fixture/shim/git" <<SH
+#!/bin/bash
+if [[ \$1 == diff && -n \${FAKE_DIFF+x} ]]; then printf "\$FAKE_DIFF"; exit 0; fi
+exec "$real_git" "\$@"
+SH
+chmod +x "$fixture/shim/git"
+PATH="$fixture/shim:$PATH" FAKE_DIFF='M\0exact.md\0' expect PASS shim-control "$ticket" "$base" "$good"
+for diff in 'M\0exact.md' 'M\0exact.md\0D\0' 'R\0exact.md\0' 'M\0\0'; do
+    PATH="$fixture/shim:$PATH" FAKE_DIFF="$diff" expect BLOCK malformed-diff "$ticket" "$base" "$good"
+done
 echo "PASS scope fixtures; logs=$fixture"

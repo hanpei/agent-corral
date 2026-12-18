@@ -102,7 +102,11 @@ def main():
     fields = git("diff", "--name-status", "-z", "--no-renames", "--no-ext-diff",
                  "--no-textconv", "--ignore-submodules=none", "--no-relative",
                  base, candidate, "--").split(b"\0")
+    # Each record is <status> NUL <path> NUL; anything else is not output we understand.
+    require(fields[-1] == b"" and len(fields) % 2 == 1, "unexpected git diff output framing")
     changed = list(zip(fields[0:-1:2], fields[1::2]))
+    require(all(status in (b"A", b"D", b"M", b"T") and path for status, path in changed),
+            "unexpected git diff status or empty path")
     for _, path in changed:
         require(matching(path, allowed), f"out of scope: {os.fsdecode(path)!r}")
     # Advisory only: a human checks deletions (e.g. removed tests) and an empty diff (wrong SHA?).

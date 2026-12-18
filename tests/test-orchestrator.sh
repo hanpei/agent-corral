@@ -38,7 +38,8 @@ elif args[0] == "run":
     labels = dict(args[i + 1].split("=", 1) for i, a in enumerate(args) if a == "--label")
     data.setdefault("labels", dict(labels, where="fixture"))
     Path(os.environ["MOCK"]).write_text(json.dumps(data))
-    print(json.dumps(dict(address="t5", agent="codex", cwd=os.getcwd(), parent="t9", state="live", turn=0)))
+    print(json.dumps(dict(address=data.get("run_address", "t5"), agent="codex", cwd=os.getcwd(), parent="t9",
+                          state="live", turn=0)))
 elif args[0] == "get":
     # Each get observes the next status and created_ms; the last one repeats.
     seq, created = data["statuses"], data["created"]
@@ -153,6 +154,10 @@ for name, mock in (("ls-fails", dict(ls_fail=True)), ("ls-invalid", dict(running
                    ("ls-bad-address", dict(running=[dict(address=1)]))):
     out, log = run("BLOCK", name, *wt, **mock)
     assert [c[0] for c in log] == ["ls"], (name, log)
+
+for name, value in (("number-address", 1), ("list-address", ["t5"])):
+    out, log = run("BLOCK", name, *wt, "--message-file", str(message), run_address=value)
+    assert "no usable address" in out and [c[0] for c in log] == ["ls", "run"], (name, log)
 
 import fcntl
 with open(repo / ".git" / "corral-orchestrator.lock", "w") as lock:
