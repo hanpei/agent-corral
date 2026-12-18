@@ -19,8 +19,8 @@ def check_report(path, base, candidate):
     if positions != sorted(positions):
         raise ValueError("required headings out of order")
     for heading, start in zip(headings, positions):
-        # A section ends at the next heading of any kind, so an extra section cannot fill an empty one.
-        end = next((i for i in range(start + 1, len(body)) if body[i].startswith("## ")), len(body))
+        # A section ends at the next heading of the same or a higher level, so an extra section cannot fill an empty one.
+        end = next((i for i in range(start + 1, len(body)) if body[i].startswith(("# ", "## "))), len(body))
         if not any(line.strip() for line in body[start + 1:end]):
             raise ValueError(f"empty section: {heading}")
 
