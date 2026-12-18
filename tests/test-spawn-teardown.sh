@@ -483,7 +483,13 @@ spawn("I", commit=cand_c, ok=False, contains="delivery incomplete")
 data = state()
 data["break_after_get"] = True
 change_state(data)
-resend("I", ok=False)
+# Once the mock is gone no other hc may be found: never reach a real hc from a test.
+import shutil
+tool_dirs = [os.path.dirname(os.path.realpath(shutil.which(c))) for c in ("git", "python3")]
+safe_dirs = list(dict.fromkeys([str(home / ".local/bin"), "/usr/bin", "/bin", *tool_dirs]))
+assert not any(shutil.which("hc", path=d) for d in safe_dirs), safe_dirs
+safe_path = os.pathsep.join([str(mock), *safe_dirs])
+resend("I", ok=False, contains="No such file or directory", extra_env={"PATH": safe_path})
 (mock / "hc.off").rename(mock / "hc")
 assert record("I")["resend_status"] == "unknown" and len(sends()) == 3
 teardown("I", ok=False, contains="resend outcome unknown")

@@ -157,6 +157,7 @@ check([record], {"t1": term}, "hidden_finished=2", extra={"HIDDEN": "2"})
 check([record], {"t1": term}, "hidden_finished='0'", extra={"HIDDEN": '"0"'})
 check([record], {"t1": term}, "hidden_finished=None", extra={"HIDDEN": "null"})
 check([record], {"t1": term}, "hidden_finished=None", extra={"HIDDEN": "absent"})
+check([record], {"t1": term}, "hidden_finished=None", extra={"BAD": "ls", "OUTPUT": '[{"address":"t1"}]'})
 # Exit 3 only establishes absence for an individual get, never for ls.
 check([removed], {}, "hc ls exit=3", extra={"FAIL": "ls", "CODE": "3"})
 check([dict(record, worktree_removed=True, branch_removed=True, terminal_removed=True)],
