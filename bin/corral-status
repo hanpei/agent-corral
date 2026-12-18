@@ -67,11 +67,11 @@ def hc(*args):
         raise ValueError(f"hc {args[0]} exit={result.returncode}: {result.stderr or result.stdout}")
     data = json.loads(result.stdout)
     if args[0] == "ls":
-        if isinstance(data, dict):
-            # With --all nothing should be hidden; a hidden terminal could be an unrecorded one.
-            if data.get("hidden_finished", 0) != 0 or type(data.get("hidden_finished", 0)) is not int:
-                raise ValueError(f"hidden_finished={data.get('hidden_finished')!r}")
-            data = data.get("terminals")
+        # With --all nothing should be hidden; a hidden or uncounted terminal could be an unrecorded one.
+        hidden = data.get("hidden_finished") if isinstance(data, dict) else None
+        if type(hidden) is not int or hidden != 0:
+            raise ValueError(f"hidden_finished={hidden!r}")
+        data = data.get("terminals")
         if not isinstance(data, list) or not all(
                 isinstance(t, dict) and isinstance(t.get("address"), str) and t["address"] for t in data):
             raise ValueError("invalid terminal list")

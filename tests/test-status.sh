@@ -152,6 +152,7 @@ check([dict(record, launch_status="incomplete", resend_status="unknown")], {"t1"
 # --all must not hide finished terminals: one could be unrecorded.
 check([record], {"t1": term}, "hidden_finished=2", extra={"HIDDEN": "2"})
 check([record], {"t1": term}, "hidden_finished='0'", extra={"HIDDEN": '"0"'})
+check([record], {"t1": term}, "hidden_finished=None", extra={"HIDDEN": "null"})
 # Exit 3 only establishes absence for an individual get, never for ls.
 check([removed], {}, "hc ls exit=3", extra={"FAIL": "ls", "CODE": "3"})
 check([dict(record, worktree_removed=True, branch_removed=True, terminal_removed=True)],

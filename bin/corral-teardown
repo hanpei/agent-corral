@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Remove only one recorded, merged task's resources."""
 import argparse
+import fcntl
 import json
 import os
 import re
@@ -49,6 +50,14 @@ def main():
     if a.attempt < 1 or not re.fullmatch("[A-Za-z0-9_-][A-Za-z0-9_.-]*", a.task):
         raise ValueError("invalid task or attempt")
     meta = Path(a.run_dir).resolve() / "tasks" / f"{a.task}-{a.attempt}.json"
+    if not meta.is_file():
+        raise ValueError(f"no task record: {meta}")
+    # Same lock as corral-spawn --resend; held until exit.
+    lock = open(meta.with_name(f".{meta.name}.lock"), "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise ValueError(f"task record is in use by another corral command: {meta}") from None
     task = json.loads(meta.read_text())
     if (task["repo"], task["task"], task["attempt"]) != (str(repo), a.task, a.attempt):
         raise ValueError("task record does not belong to this project/task/attempt")
@@ -61,6 +70,8 @@ def main():
     main_ref = a.main if a.main.startswith("refs/heads/") else "refs/heads/" + a.main
     if main_ref.startswith("refs/heads/integration/"):
         raise ValueError("--main must be the project's main branch, not integration")
+    if task.get("resend_status") in ("sending", "unknown"):
+        raise ValueError(f"resend outcome unknown; reconcile manually: {meta}")
     if task.get("worktree_status") == "creating":
         raise ValueError(f"worktree creation outcome unknown; reconcile manually: {meta}")
     terminal = task.get("terminal")

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Create a task worktree and launch one Herdr worker."""
 import argparse
+import fcntl
 import json
 import os
 import re
@@ -43,6 +44,17 @@ def write_json(path, data, exclusive=False):
         tmp.unlink(missing_ok=True)
 
 
+def lock_record(meta):
+    """Hold an exclusive lock on a task record so a resend and a teardown cannot overlap."""
+    lock = open(meta.with_name(f".{meta.name}.lock"), "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        lock.close()
+        raise ValueError(f"task record is in use by another corral command: {meta}") from None
+    return lock
+
+
 def require_enabled(repo):
     if not any(f.is_file() and b"agent-corral: enabled" in f.read_bytes().split(b"\n")
                for f in (repo / "docs/agents" / n for n in ("workflow-profile.md", "orchestration.md"))):
@@ -73,6 +85,9 @@ def resend():
     if a.attempt < 1 or not re.fullmatch("[A-Za-z0-9_-][A-Za-z0-9_.-]*", a.task):
         raise ValueError("invalid task or attempt")
     meta = Path(a.run_dir).resolve() / "tasks" / f"{a.task}-{a.attempt}.json"
+    if not meta.is_file():
+        raise ValueError(f"no task record: {meta}")
+    lock = lock_record(meta)  # held until exit, across the check, the send and the record update
     task = json.loads(meta.read_text())
     if (task["repo"], task["task"], task["attempt"]) != (str(repo), a.task, a.attempt):
         raise ValueError("task record does not belong to this project/task/attempt")
@@ -92,7 +107,8 @@ def resend():
         raise ValueError(f"hc get {address} failed (exit={inspect.returncode}): {inspect.stderr.strip()}")
     detail = json.loads(inspect.stdout)
     labels = detail.get("labels") if isinstance(detail, dict) else None
-    if (not isinstance(labels, dict) or detail.get("created_ms") != task["created_ms"]
+    if (not isinstance(labels, dict) or detail.get("address") != address
+            or type(detail.get("created_ms")) is not int or detail["created_ms"] != task["created_ms"]
             or any(labels.get("corral." + k) != str(task[k]) for k in ("repo", "batch", "task", "attempt"))):
         raise ValueError(f"terminal {address} is not this task's terminal")
     status = detail.get("status") if isinstance(detail.get("status"), dict) else {}
@@ -103,7 +119,12 @@ def resend():
     # Mark before sending, so a crash mid-send cannot lead to a second resend.
     task["resend_status"] = "sending"
     write_json(meta, task)
-    result = subprocess.run(["hc", "send", "--json", address, task["message"]], capture_output=True, text=True)
+    try:
+        result = subprocess.run(["hc", "send", "--json", address, task["message"]], capture_output=True, text=True)
+    except OSError:
+        task["resend_status"] = "unknown"
+        write_json(meta, task)
+        raise
     if result.returncode and not_typed(result):
         del task["resend_status"]
         write_json(meta, task)

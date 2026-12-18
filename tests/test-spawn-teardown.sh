@@ -69,6 +69,8 @@ elif args[0] == "get":
         fail(state["get_error"], 1)
     if args[-1] not in state["terms"]:
         fail("not_found", 3)
+    if state.pop("break_after_get", False):
+        Path(sys.argv[0]).rename(Path(sys.argv[0]).with_name("hc.off"))
     save()
     print(json.dumps(state["terms"][args[-1]]))
 elif args[0] == "send":
@@ -440,6 +442,8 @@ h = record("H")
 data = state()
 term_h = data["terms"][h["terminal"]]
 for change, reason in ((dict(created_ms=1), "not this task's terminal"),
+                       (dict(created_ms=float(term_h["created_ms"])), "not this task's terminal"),
+                       (dict(address="t999"), "not this task's terminal"),
                        (dict(labels={}), "not this task's terminal"),
                        (dict(status={"state": "blocked"}), "not ready"),
                        (dict(state="finished"), "not ready")):
@@ -449,6 +453,15 @@ for change, reason in ((dict(created_ms=1), "not this task's terminal"),
     data = state()
 assert "resend_status" not in record("H") and len(sends()) == 2
 data["terms"][h["terminal"]] = term_h
+change_state(data)
+# One command at a time per record: a held lock refuses both resend and teardown.
+import fcntl
+with open(run / "tasks" / ".H-1.json.lock", "w") as held:
+    fcntl.flock(held, fcntl.LOCK_EX)
+    resend("H", ok=False, contains="in use")
+    teardown("H", ok=False, contains="in use")
+assert "resend_status" not in record("H") and len(sends()) == 2
+data = state()
 data["send_started"] = False
 change_state(data)
 resend("H", ok=False, contains="not started")
@@ -461,5 +474,28 @@ data["started"] = True
 change_state(data)
 teardown("H", contains="PASS teardown")
 resend("H", ok=False, contains="already resent once")
+
+# If hc cannot even start after the record is marked, the outcome is unknown and teardown waits.
+data = state()
+data["started"] = False
+change_state(data)
+spawn("I", commit=cand_c, ok=False, contains="delivery incomplete")
+data = state()
+data["break_after_get"] = True
+change_state(data)
+resend("I", ok=False)
+(mock / "hc.off").rename(mock / "hc")
+assert record("I")["resend_status"] == "unknown" and len(sends()) == 3
+teardown("I", ok=False, contains="resend outcome unknown")
+resend("I", ok=False, contains="already resent once")
+i_rec = record("I")
+for name in ("sending", "unknown"):
+    (run / "tasks" / "I-1.json").write_text(json.dumps(i_rec | {"resend_status": name}))
+    teardown("I", ok=False, contains="resend outcome unknown")
+(run / "tasks" / "I-1.json").write_text(json.dumps({k: v for k, v in i_rec.items() if k != "resend_status"}))
+data = state()
+data["started"] = True
+change_state(data)
+teardown("I", contains="PASS teardown")
 print("PASS spawn/teardown fixtures")
 PY
