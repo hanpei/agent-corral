@@ -18,17 +18,16 @@ def git(*args):
 def not_typed(result):
     # hc refuses a send to an agent whose output has not settled, without typing anything.
     try:
-        error = json.loads(result.stderr or result.stdout).get("error", {})
-    except (json.JSONDecodeError, AttributeError):
+        error = json.loads(result.stderr or result.stdout)
+    except json.JSONDecodeError:
         return False
-    return error.get("kind") == "unavailable" and "nothing was typed" in error.get("hint", "")
+    error = error.get("error") if isinstance(error, dict) else None
+    return (isinstance(error, dict) and error.get("kind") == "unavailable"
+            and "nothing was typed" in str(error.get("hint")))
 
 
-def hc(*args, retry_until=None):
-    result = subprocess.run(["hc", *args], capture_output=True, text=True)
-    while result.returncode and retry_until and time.monotonic() < retry_until and not_typed(result):
-        time.sleep(min(1, max(0, retry_until - time.monotonic())))
-        result = subprocess.run(["hc", *args], capture_output=True, text=True)
+def hc(*args, result=None):
+    result = result or subprocess.run(["hc", *args], capture_output=True, text=True)
     if result.returncode:
         raise ValueError(f"hc {args[0]} exit={result.returncode}: {(result.stderr or result.stdout).strip()}")
     try:
@@ -78,7 +77,8 @@ def main():
         except BlockingIOError:
             raise ValueError("another corral-orchestrator is starting for this project") from None
         running = hc("ls", "--json", *label_args).get("terminals")
-        if not isinstance(running, list) or not all(isinstance(t, dict) and t.get("address") for t in running):
+        if not isinstance(running, list) or not all(
+                isinstance(t, dict) and isinstance(t.get("address"), str) and t["address"] for t in running):
             raise ValueError("hc ls returned an invalid terminal list")
         if running:
             found = " ".join(t["address"] for t in running)
@@ -94,13 +94,19 @@ def main():
     # A plain launch is not ready until the agent reports; a message to the caller can end hc wait early.
     deadline = time.monotonic() + a.timeout
     created = None
-    while True:
+
+    def observe():
+        nonlocal created
         detail = hc("get", "--json", address)
         got = detail.get("labels")
         if (not isinstance(got, dict) or any(got.get(k) != v for k, v in labels.items())
                 or type(detail.get("created_ms")) is not int or created not in (None, detail["created_ms"])):
             raise ValueError(f"terminal {address} is not the Orchestrator just started")
         created = detail["created_ms"]
+        return detail
+
+    while True:
+        detail = observe()
         status = detail.get("status") if isinstance(detail.get("status"), dict) else {}
         if detail.get("state") != "live":
             raise ValueError(f"Orchestrator {address} is no longer running: state={detail.get('state')}")
@@ -118,7 +124,17 @@ def main():
             time.sleep(0.2)
 
     if message:
-        sent = hc("send", "--json", address, message, retry_until=deadline)
+        while True:
+            # Recheck identity before every attempt: the address must still be this Orchestrator.
+            if observe().get("state") != "live":
+                raise ValueError(f"Orchestrator {address} is no longer running")
+            result = subprocess.run(["hc", "send", "--json", address, message], capture_output=True, text=True)
+            if not (result.returncode and not_typed(result) and time.monotonic() < deadline):
+                break
+            time.sleep(min(1, max(0, deadline - time.monotonic())))
+            if time.monotonic() >= deadline:
+                break
+        sent = hc("send", result=result)
         if sent.get("started") is not True:
             raise ValueError(f"message to Orchestrator {address} not started: {sent}; read the terminal; "
                              "after the blocker is cleared, resend it once by hand")

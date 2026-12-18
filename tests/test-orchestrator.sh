@@ -55,8 +55,9 @@ elif args[0] == "send":
         # Real hc refuses a send while the agent's output settles, and types nothing.
         data["unsettled"] -= 1
         Path(os.environ["MOCK"]).write_text(json.dumps(data))
-        print(json.dumps(dict(error=dict(kind="unavailable", message="t5 is still starting",
-                                         hint=data.get("hint", "nothing was typed; check hc read t5, then retry")))))
+        print(json.dumps(data.get("send_error") or dict(error=dict(
+            kind="unavailable", message="t5 is still starting",
+            hint=data.get("hint", "nothing was typed; check hc read t5, then retry")))))
         sys.exit(5)
     print(json.dumps(data["send"]))
 else:
@@ -106,11 +107,20 @@ assert log[0] == ["ls", "--json", *labels], log[0]
 assert worktrees.is_dir()
 # Not ready at first: wait, then recheck; the message goes only after idle.
 kinds = [c[0] for c in log]
-assert kinds == ["ls", "run", "get", "wait", "get", "send"], kinds
+assert kinds == ["ls", "run", "get", "wait", "get", "get", "send"], kinds
 assert log[-1] == ["send", "--json", "t5", f"Read {message} and follow it."], log[-1]
 
 out, log = run("PASS", "unsettled", *wt, "--message-file", str(message), statuses=("idle",), unsettled=2)
-assert [c[0] for c in log] == ["ls", "run", "get", "send", "send", "send"], log
+# Identity is rechecked before every send attempt.
+assert [c[0] for c in log] == ["ls", "run", "get", "get", "send", "get", "send", "get", "send"], log
+
+out, log = run("BLOCK", "reused-during-retry", *wt, "--message-file", str(message), statuses=("idle",),
+               unsettled=99, created=[1, 1, 2])
+assert "not the Orchestrator just started" in out and [c[0] for c in log].count("send") == 1, log
+
+out, log = run("BLOCK", "null-error", *wt, "--message-file", str(message), statuses=("idle",),
+               unsettled=99, send_error=dict(error=None))
+assert "Traceback" not in out and [c[0] for c in log].count("send") == 1, log
 
 out, log = run("BLOCK", "never-settles", *wt, "--message-file", str(message), "--timeout", "1.5",
                statuses=("idle",), unsettled=99)
@@ -132,7 +142,8 @@ for name, mock in (("wrong-labels", dict(labels={"where": "fixture"})),
     out, log = run("BLOCK", name, *wt, "--message-file", str(message), **mock)
     assert "not the Orchestrator just started" in out and "send" not in [c[0] for c in log], (name, log)
 
-for name, mock in (("ls-fails", dict(ls_fail=True)), ("ls-invalid", dict(running=[None]))):
+for name, mock in (("ls-fails", dict(ls_fail=True)), ("ls-invalid", dict(running=[None])),
+                   ("ls-bad-address", dict(running=[dict(address=1)]))):
     out, log = run("BLOCK", name, *wt, **mock)
     assert [c[0] for c in log] == ["ls"], (name, log)
 
