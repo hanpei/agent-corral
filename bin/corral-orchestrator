@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""Start this project's Orchestrator in Herdr, wait until it is ready, and optionally send it work."""
+import argparse
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args], text=True).strip()
+
+
+def not_typed(result):
+    # hc refuses a send to an agent whose output has not settled, without typing anything.
+    try:
+        error = json.loads(result.stderr or result.stdout).get("error", {})
+    except (json.JSONDecodeError, AttributeError):
+        return False
+    return error.get("kind") == "unavailable" and "nothing was typed" in error.get("hint", "")
+
+
+def hc(*args, retry_until=None):
+    result = subprocess.run(["hc", *args], capture_output=True, text=True)
+    while result.returncode and retry_until and time.monotonic() < retry_until and not_typed(result):
+        time.sleep(1)
+        result = subprocess.run(["hc", *args], capture_output=True, text=True)
+    if result.returncode:
+        raise ValueError(f"hc {args[0]} exit={result.returncode}: {(result.stderr or result.stdout).strip()}")
+    try:
+        data = json.loads(result.stdout)
+    except json.JSONDecodeError as error:
+        raise ValueError(f"hc {args[0]} returned invalid JSON: {error}") from error
+    if not isinstance(data, dict):
+        raise ValueError(f"hc {args[0]} returned unexpected output")
+    return data
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--worktrees", required=True, help="the profile's worktree root (absolute path)")
+    p.add_argument("--message-file", help="approved work; its absolute path is sent once the Orchestrator is ready")
+    p.add_argument("--parent", default=os.environ.get("HC_TERMINAL_ID"), help="default: $HC_TERMINAL_ID")
+    p.add_argument("--timeout", type=float, default=120, help="seconds to wait for readiness")
+    a = p.parse_args()
+
+    repo = Path(git("rev-parse", "--show-toplevel")).resolve()
+    common = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir")).resolve()
+    if Path(git("rev-parse", "--absolute-git-dir")).resolve() != common:
+        raise ValueError("run corral-orchestrator from the project's main checkout, not a linked worktree")
+    if not any(f.is_file() and b"agent-corral: enabled" in f.read_bytes().split(b"\n")
+               for f in (repo / "docs/agents" / n for n in ("workflow-profile.md", "orchestration.md"))):
+        raise ValueError("agent-corral not enabled in this project")
+    if not a.parent:
+        raise ValueError("no parent terminal: run inside Herdr or pass --parent")
+    if not os.path.isabs(a.worktrees):
+        raise ValueError("--worktrees must be an absolute path")
+    worktrees = Path(a.worktrees)
+    message = None
+    if a.message_file:
+        path = Path(a.message_file).resolve()
+        if not path.is_file() or not path.read_text(encoding="utf-8").strip():
+            raise ValueError(f"message file missing or empty: {path}")
+        message = f"Read {path} and follow it."
+
+    labels = {"corral.role": "orchestrator", "corral.repo": str(repo)}
+    label_args = [arg for k, v in labels.items() for arg in ("--label", f"{k}={v}")]
+    running = hc("ls", "--json", *label_args).get("terminals")
+    if not isinstance(running, list):
+        raise ValueError("hc ls returned no terminal list")
+    if running:
+        found = " ".join(str(t.get("address")) for t in running)
+        raise ValueError(f"an Orchestrator is already running for this project: {found}")
+
+    worktrees.mkdir(parents=True, exist_ok=True)
+    info = hc("run", "--bg", "--json", "--cwd", str(repo), "--parent", a.parent, "--outlive-parent",
+              "--no-notify", *label_args, "codex", "--no-daemon",
+              "--add-dir", str(worktrees), "--add-dir", str(common))
+    address = info.get("address")
+    if not address:
+        raise ValueError(f"hc run returned no address: {info}")
+
+    # A plain launch is not ready until the agent reports; a message to the caller can end hc wait early.
+    deadline = time.monotonic() + a.timeout
+    while True:
+        detail = hc("get", "--json", address)
+        status = detail.get("status") if isinstance(detail.get("status"), dict) else {}
+        if detail.get("state") != "live":
+            raise ValueError(f"Orchestrator {address} is no longer running: state={detail.get('state')}")
+        if status.get("state") in ("idle", "done"):
+            break
+        if status.get("state") in ("blocked", "error"):
+            raise ValueError(f"Orchestrator {address} is {status['state']}: read the terminal; "
+                             "leave trust or permission dialogs to the user")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise ValueError(f"Orchestrator {address} not ready after {a.timeout:g}s: read the terminal")
+        started = time.monotonic()
+        hc("wait", "--json", "--timeout", str(max(1, int(remaining))), address)
+        if time.monotonic() - started < 0.2:
+            time.sleep(0.2)
+
+    if message:
+        sent = hc("send", "--json", address, message, retry_until=deadline)
+        if sent.get("started") is not True:
+            raise ValueError(f"message to Orchestrator {address} not started: {sent}; read the terminal, "
+                             "clear the blocker and resend it once")
+    print(f"PASS orchestrator {address}")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        print(f"BLOCK orchestrator: {error}", file=sys.stderr)
+        sys.exit(1)

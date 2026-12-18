@@ -29,18 +29,13 @@ Use Herdr orchestration to do this: <request>. You are the Lead.
 Agree on scope and acceptance criteria with me first. Once I approve, start the Orchestrator as described in agent-corral's README "Start a Batch", send it the approved work, and tell it to read agent-corral's workflow.md and this project's profile first, pass its own terminal address as --parent when spawning workers, and report to you with hc send when it finishes or gets stuck.
 ```
 
-The **Orchestrator** creates worktrees and merges branches, so besides the project folder it needs write access to the external workspace and `.git`. The Lead starts it from the project root (Codex, for example):
+The **Orchestrator** creates worktrees and merges branches, so besides the project folder it needs write access to the external workspace and `.git`. The Lead writes the approved work to a file and runs this from the project's main checkout:
 
 ```sh
-worktrees=/path/to/worktrees/my-project   # the worktree root in your profile
-mkdir -p "$worktrees"
-hc run --bg --json --cwd "$PWD" --parent "$HC_TERMINAL_ID" --outlive-parent --no-notify \
-  codex --no-daemon --add-dir "$worktrees" --add-dir "$PWD/.git"
-hc wait <address>                 # the returned terminal address; wait until it is ready
-hc send <address> "<approved work>"
+corral-orchestrator --worktrees /path/to/worktrees/my-project --message-file <approved-work file>
 ```
 
-An agent that is still starting can drop messages, so `hc wait` before `hc send`; if `hc send` returns `started=false`, read the terminal, clear the blocker and resend once, without starting another Orchestrator. `--outlive-parent` keeps the Orchestrator running after the Lead exits. The Lead uses only this command or a launch method you provide, without adding or dropping permission flags, and leaves trust or permission dialogs to you. You can also start the Orchestrator yourself (run the `codex ...` line directly, without the `hc run` prefix) and give the Lead its terminal address (`hc ls --table`).
+It starts Codex in Herdr with fixed flags (`--no-daemon`, write access to the worktree root and `.git`, kept running after the Lead exits), waits until it is ready, sends it the file's path, and prints `PASS orchestrator <address>`. If an Orchestrator it started is already running for this project, a trust or permission dialog appears, or the work is not delivered, it prints BLOCK and does not resend; the Lead reads the terminal and hands it to you. You can also start the Orchestrator yourself (run `codex --no-daemon --add-dir <worktree root> --add-dir "$PWD/.git"` from the project root) and give the Lead its terminal address (`hc ls --table`); one started this way is not detected as a duplicate.
 
 ## Roles at a Glance
 
@@ -58,6 +53,7 @@ See [`workflow.md`](workflow.md) for details.
 | Command | Opt-in | Purpose |
 | --- | :---: | --- |
 | `corral-ref-guard` | Yes | Install/uninstall the hook protecting `main` and `integration/*`. |
+| `corral-orchestrator` | Yes | From the main checkout, start this project's Orchestrator with fixed flags, refuse duplicates, wait until ready, and optionally send it the approved-work file path and verify delivery. |
 | `corral-spawn` | Yes | Validate contract & base SHA, create worktree, atomically write JSON, and launch/verify a worker via `hc` (`--no-worktree` is for reviewers/verifiers only). |
 | `corral-status` | No | Compare batch records with Git and `hc` without changing resources. List each discrepancy to reconcile. |
 | `corral-verify` | No | Check that a checkout root in this repository is at the full candidate SHA, with no pending Git operation or local changes (ignored files allowed). |
@@ -67,7 +63,7 @@ See [`workflow.md`](workflow.md) for details.
 | `corral-teardown` | Yes | Verify terminal identity, `hc` session, clean worktree (no ignored files), and merge into main before removing one task's resources (never `--force`/`-D`). |
 | `corral-archive-sessions` | Yes | At batch end, list the Codex sessions the batch started in now-deleted directories; `--apply` archives them (`codex unarchive` restores). |
 
-Run `--help` on `corral-spawn` and `corral-teardown` for flags; see [`workflow.md`](workflow.md) for other usage.
+Run `--help` on `corral-orchestrator`, `corral-spawn` and `corral-teardown` for flags; see [`workflow.md`](workflow.md) for other usage.
 
 ## External Workspace
 

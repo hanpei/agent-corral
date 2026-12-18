@@ -1,0 +1,150 @@
+#!/bin/bash
+# Start an Orchestrator against a mock hc shaped like real hc output.
+set -euo pipefail
+project=$(cd "$(dirname "$0")/.." && pwd -P)
+exec python3 - "$project/bin/corral-orchestrator" <<'PY'
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+command = sys.argv[1]
+root = Path(tempfile.mkdtemp(prefix="corral-orchestrator.")).resolve()
+repo = root / "project with spaces"
+(repo / "docs/agents").mkdir(parents=True)
+worktrees = root / "worktrees" / "project"
+state = root / "mock.json"
+calls = root / "calls.json"
+env = dict(HOME=str(root), PATH=f"{root}:{os.environ['PATH']}", MOCK=str(state), CALLS=str(calls),
+           GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1", HC_TERMINAL_ID="t9")
+mock = root / "hc"
+mock.write_text('''#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+data = json.loads(Path(os.environ["MOCK"]).read_text())
+calls = Path(os.environ["CALLS"])
+log = json.loads(calls.read_text()) if calls.exists() else []
+args = sys.argv[1:]
+log.append(args)
+calls.write_text(json.dumps(log))
+if args[0] == "ls":
+    print(json.dumps(dict(hidden_finished=0, terminals=data["running"])))
+elif args[0] == "run":
+    print(json.dumps(dict(address="t5", agent="codex", cwd=os.getcwd(), parent="t9", state="live", turn=0)))
+elif args[0] == "get":
+    # Each get observes the next status; the last one repeats.
+    seq = data["statuses"]
+    status = seq.pop(0) if len(seq) > 1 else seq[0]
+    Path(os.environ["MOCK"]).write_text(json.dumps(data))
+    print(json.dumps(dict(address="t5", state=data.get("state", "live"), labels={}, created_ms=1,
+                          status=None if status is None else dict(app="codex", state=status))))
+elif args[0] == "wait":
+    print(json.dumps(dict(ended=False, reason="message", status=None, terminal="t5", turn=0)))
+elif args[0] == "send":
+    if data.get("unsettled", 0) > 0:
+        # Real hc refuses a send while the agent's output settles, and types nothing.
+        data["unsettled"] -= 1
+        Path(os.environ["MOCK"]).write_text(json.dumps(data))
+        print(json.dumps(dict(error=dict(kind="unavailable", message="t5 is still starting",
+                                         hint="nothing was typed; check hc read t5, then retry"))))
+        sys.exit(5)
+    print(json.dumps(data["send"]))
+else:
+    sys.exit("unexpected hc command: " + str(args))
+''')
+mock.chmod(0o755)
+
+
+def git(*args, cwd=repo):
+    return subprocess.check_output(["git", *args], cwd=cwd, env=env, text=True).strip()
+
+
+git("init", "-q", "--template=", "-b", "main")
+profile = repo / "docs/agents/workflow-profile.md"
+profile.write_text("agent-corral: enabled\n")
+git("add", ".")
+git("-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "commit", "-q", "-m", "base")
+message = root / "approved.md"
+message.write_text("Approved work.\n")
+
+
+def run(verdict, name, *args, cwd=repo, statuses=(None, "idle"), running=(), term="live",
+        send=None, unsettled=0, extra_env=None):
+    state.write_text(json.dumps(dict(statuses=list(statuses), running=list(running), state=term,
+                                     unsettled=unsettled,
+                                     send=send or dict(started=True, status="idle", turn=0))))
+    calls.unlink(missing_ok=True)
+    result = subprocess.run([command, *args], cwd=cwd, env={**env, **(extra_env or {})},
+                            capture_output=True, text=True)
+    output = result.stdout + result.stderr
+    print(f"{name}: {output.strip()}")
+    expected = 0 if verdict == "PASS" else 1
+    assert result.returncode == expected, (name, result.returncode, output)
+    assert output.startswith(f"{verdict} orchestrator"), (name, output)
+    return output, json.loads(calls.read_text()) if calls.exists() else []
+
+
+wt = ["--worktrees", str(worktrees)]
+out, log = run("PASS", "ready", *wt, "--message-file", str(message))
+assert "PASS orchestrator t5" in out
+run_call = next(c for c in log if c[0] == "run")
+labels = ["--label", "corral.role=orchestrator", "--label", f"corral.repo={repo}"]
+assert run_call == ["run", "--bg", "--json", "--cwd", str(repo), "--parent", "t9", "--outlive-parent",
+                    "--no-notify", *labels, "codex", "--no-daemon",
+                    "--add-dir", str(worktrees), "--add-dir", str(repo / ".git")], run_call
+assert log[0] == ["ls", "--json", *labels], log[0]
+assert worktrees.is_dir()
+# Not ready at first: wait, then recheck; the message goes only after idle.
+kinds = [c[0] for c in log]
+assert kinds == ["ls", "run", "get", "wait", "get", "send"], kinds
+assert log[-1] == ["send", "--json", "t5", f"Read {message} and follow it."], log[-1]
+
+out, log = run("PASS", "unsettled", *wt, "--message-file", str(message), statuses=("idle",), unsettled=2)
+assert [c[0] for c in log] == ["ls", "run", "get", "send", "send", "send"], log
+
+out, log = run("BLOCK", "never-settles", *wt, "--message-file", str(message), "--timeout", "1.5",
+               statuses=("idle",), unsettled=99)
+assert "hc send exit=5" in out and 1 < [c[0] for c in log].count("send") < 5, log
+
+out, log = run("PASS", "no-message", *wt, statuses=("idle",))
+assert [c[0] for c in log] == ["ls", "run", "get"], log
+
+out, log = run("BLOCK", "already-running", *wt, running=[dict(address="t3", state="live")])
+assert "already running" in out and "t3" in out and [c[0] for c in log] == ["ls"], log
+
+out, log = run("BLOCK", "blocked", *wt, "--message-file", str(message), statuses=(None, "blocked"))
+assert "t5 is blocked" in out and "send" not in [c[0] for c in log], log
+
+out, log = run("BLOCK", "exited", *wt, statuses=(None,), term="exited")
+assert "no longer running" in out, out
+
+out, log = run("BLOCK", "not-ready", *wt, "--timeout", "0", statuses=(None,))
+assert "not ready" in out, out
+
+out, log = run("BLOCK", "not-started", *wt, "--message-file", str(message),
+               send=dict(started=False, status="idle", turn=0))
+assert "not started" in out and [c[0] for c in log].count("send") == 1, log
+
+empty = root / "empty.md"
+empty.write_text("\n")
+for name, args in (("empty-message", [*wt, "--message-file", str(empty)]),
+                   ("missing-message", [*wt, "--message-file", str(root / "absent.md")]),
+                   ("relative-worktrees", ["--worktrees", "worktrees"])):
+    out, log = run("BLOCK", name, *args)
+    assert log == [], (name, log)
+
+out, log = run("BLOCK", "no-parent", *wt, extra_env=dict(HC_TERMINAL_ID=""))
+assert "no parent" in out and log == [], log
+
+linked = root / "linked"
+git("worktree", "add", "-q", "-b", "other", str(linked))
+out, log = run("BLOCK", "linked-worktree", *wt, cwd=linked)
+assert "main checkout" in out and log == [], log
+
+profile.write_text("not enabled\n")
+out, log = run("BLOCK", "not-enabled", *wt)
+assert "not enabled" in out and log == [], log
+print("PASS orchestrator fixtures")
+PY

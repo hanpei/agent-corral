@@ -29,18 +29,13 @@
 先和我确认范围和验收标准；我同意后按 agent-corral README「开始一批任务」拉起 Orchestrator，把批准的需求发给它，并让它先读 agent-corral 的 workflow.md 和本项目 profile，派 worker 时用自己的终端地址作 --parent，有结果或卡住时用 hc send 报告给你。
 ```
 
-**Orchestrator** 要建 worktree、合并分支，所以除项目目录外，还要能写仓外工作目录和 `.git`。Lead 在项目根目录这样拉起它（以 Codex 为例）：
+**Orchestrator** 要建 worktree、合并分支，所以除项目目录外，还要能写仓外工作目录和 `.git`。Lead 把批准的需求写进文件，在项目主 checkout 运行：
 
 ```sh
-worktrees=/path/to/worktrees/my-project   # profile 中的 worktree 根
-mkdir -p "$worktrees"
-hc run --bg --json --cwd "$PWD" --parent "$HC_TERMINAL_ID" --outlive-parent --no-notify \
-  codex --no-daemon --add-dir "$worktrees" --add-dir "$PWD/.git"
-hc wait <地址>                    # 返回的终端地址；等它就绪再发
-hc send <地址> "<批准的需求>"
+corral-orchestrator --worktrees /path/to/worktrees/my-project --message-file <批准的需求文件>
 ```
 
-启动中的 agent 可能丢消息，所以先 `hc wait` 再 `hc send`；`hc send` 返回 `started=false` 时读终端确认，解除阻碍后只补发一次，不重复拉起 Orchestrator。`--outlive-parent` 让 Orchestrator 在 Lead 退出后继续运行。Lead 只用这条命令或你给的启动方式，不自行增减权限参数；信任或权限对话框交你确认。也可以自己先开好 Orchestrator（去掉 `hc run` 那一行前缀直接运行 `codex ...`），把它的终端地址（`hc ls --table`）告诉 Lead。
+它用固定参数在 Herdr 中启动 Codex（`--no-daemon`，可写 worktree 根与 `.git`，Lead 退出后继续运行），等它就绪后发去需求文件的路径，输出 `PASS orchestrator <地址>`。本项目已有它启动的 Orchestrator 在运行、遇到信任或权限对话框、或需求未送达时，输出 BLOCK 且不重发，由 Lead 读终端后交你处理。也可以自己先开好 Orchestrator（在项目根目录运行 `codex --no-daemon --add-dir <worktree 根> --add-dir "$PWD/.git"`），把它的终端地址（`hc ls --table`）告诉 Lead；这样启动的不会被查重识别。
 
 ## 角色概览
 
@@ -58,6 +53,7 @@ hc send <地址> "<批准的需求>"
 | 命令 | 需接入 | 用途 |
 | --- | :---: | --- |
 | `corral-ref-guard` | 是 | 安装/卸载保护 `main` 与 `integration/*` 的 hook。 |
+| `corral-orchestrator` | 是 | 在主 checkout 用固定参数启动本项目的 Orchestrator，查重、等就绪，可选发送需求文件路径并核实送达。 |
 | `corral-spawn` | 是 | 校验合同与 base SHA，建 worktree，原子记 JSON 并经 `hc` 派发与核验 worker（`--no-worktree` 仅限 reviewer/verifier）。 |
 | `corral-status` | 否 | 只读核对本批任务记录与 Git、`hc` 实况，逐项列出需要对账的差异。 |
 | `corral-verify` | 否 | 核对本仓 checkout 根目录的 HEAD 与候选完整 SHA，检查未完成的 Git 操作和工作区改动（允许 ignored 文件）。 |
@@ -67,7 +63,7 @@ hc send <地址> "<批准的需求>"
 | `corral-teardown` | 是 | 核对终端身份、`hc` 会话、干净工作区（无 ignored）且已合主分支后，回收单任务资源（禁用 `--force`/`-D`）。 |
 | `corral-archive-sessions` | 是 | 批末列出本批在已删除目录中启动的 Codex 会话，加 `--apply` 归档（可 `codex unarchive` 恢复）。 |
 
-`corral-spawn`、`corral-teardown` 用 `--help` 查参数，其余用法见 [`workflow.md`](workflow.md)。
+`corral-orchestrator`、`corral-spawn`、`corral-teardown` 用 `--help` 查参数，其余用法见 [`workflow.md`](workflow.md)。
 
 ## 仓外工作目录
 

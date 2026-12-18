@@ -11,7 +11,7 @@
 
 - 必需：`git`、`bash`、`python3`、`shasum`；缺少时停下，由用户安装。
 - `~/.local/bin` 应在 `PATH` 中；不在时继续，并在最后告诉用户如何加入。
-- `hc`（`herdr-core`）只有 `corral-spawn`/`corral-status`/`corral-teardown` 需要；缺少时继续，在最后汇报。
+- `hc`（`herdr-core`）只有 `corral-orchestrator`/`corral-spawn`/`corral-status`/`corral-teardown` 需要；缺少时继续，在最后汇报。
 - 当前目录应是目标项目的主 checkout，不是 linked worktree。
 
 ## 2. 安装稳定副本
