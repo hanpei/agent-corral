@@ -50,7 +50,7 @@ corral-spawn --run-dir "$run" --batch "$batch" --task A --contract "$ticket" \
 
 1. `corral-scope "$ticket" "$base" "$candidate"` 检查冻结提交的实际路径范围，人工查 diff 和语义约束，尤其高风险 hunks；它对删除的文件和空 diff 给出 WARN，须人工核实（例如是否删测试、SHA 是否传错）。
 2. `corral-report "$base" "$candidate" "$impl_report" [其它必要报告...]` 查所列报告头/SHA/格式/PASS；人工查证据、实际命令结果和风险。不能用 idle/done、旧 SHA 的 PASS、猜测或伪造头替代验收。Reviewer 若不能写报告，派发时要求它把完整报告放进一个 `text` 代码块输出（否则终端渲染会丢掉 `##`），再用 hc read 原样回收，不放宽沙箱。
-3. P0/P1 修复，P2 记录。修理由 implementer 完成，候选变化重验受影响证据，最多三轮，余下阻断交 Lead。返工或重派新 attempt 不得原样重发：新合同须调整失败的验收口径或边界，或汇总此前报告的 `## Tried and failed`（最多 5 条）。同类问题第二次返工时，修复须附一条可执行回归测试及其修复前失败、修复后通过的证据，不以文字警告代替。
+3. P0/P1 修复，P2 记录。修理由 implementer 完成，候选变化重验受影响证据，最多三轮，余下阻断交 Lead。因验收失败或阻断而返工或重派新 attempt 时不得原样重发：新合同须在已批准范围内调整失败的验收口径或边界（涉及需求或范围变化退回 Lead），或汇总此前报告的 `## Tried and failed`（最多 5 条）；未产出报告的可恢复中断按上文重派规则处理。同类问题第二次返工时，修复须附一条可执行回归测试及其修复前失败、修复后通过的证据，不以文字警告代替。
 4. 若使用 integration，在目标 integration checkout 执行 `corral-ff --ref "$integration_ref" "$expected_old" "$candidate"`。单票按项目自测底线及合成预览验收，不默认每票构建交付版。
 5. 批末用 `corral-verify "$checkout" "$candidate"` 核验固定的最终候选，核查全部票据范围，做一道独立跨厂商审查和一次项目完整测试/构建。单票且无需拼接可跳过步骤 4，以任务候选直接进入本步；步骤 1–3、完整验证及所需独立审查均不可省。
    - **全量复用条件**（四项同时满足且验收要求未变才可不重跑）：同一固定候选、同命令/配置/工具链、无脏源码、日志可查；普通 `worktree@HEAD` 不算固定候选证明。
