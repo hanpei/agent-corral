@@ -101,15 +101,17 @@ out, log = run("PASS", "ready", *wt, "--message-file", str(message))
 assert "PASS orchestrator t5" in out
 run_call = next(c for c in log if c[0] == "run")
 labels = ["--label", "corral.role=orchestrator", "--label", f"corral.repo={repo}"]
-assert run_call == ["run", "--bg", "--json", "--cwd", str(repo), "--parent", "t9", "--outlive-parent",
-                    "--no-notify", *labels, "codex", "--no-daemon",
+assert run_call == ["run", "--bg", "--json", "--cwd", str(repo), "--no-parent", *labels, "codex", "--no-daemon",
                     "--add-dir", str(worktrees), "--add-dir", str(repo / ".git")], run_call
 assert log[0] == ["ls", "--json", *labels], log[0]
 assert worktrees.is_dir()
 # Not ready at first: wait, then recheck; the message goes only after idle.
 kinds = [c[0] for c in log]
 assert kinds == ["ls", "run", "get", "wait", "get", "get", "send"], kinds
-assert log[-1] == ["send", "--json", "t5", f"Read {message} and follow it."], log[-1]
+assert log[-1] == ["send", "--json", "t5", f"Read {message} and follow it. The Lead's terminal is t9."], log[-1]
+
+out, log = run("PASS", "lead-flag", *wt, "--lead", "t2", "--message-file", str(message), statuses=("idle",))
+assert log[-1][-1].endswith("The Lead's terminal is t2."), log[-1]
 
 out, log = run("PASS", "unsettled", *wt, "--message-file", str(message), statuses=("idle",), unsettled=2)
 # Identity is rechecked before every send attempt.
@@ -191,8 +193,8 @@ for name, args in (("empty-message", [*wt, "--message-file", str(empty)]),
     out, log = run("BLOCK", name, *args)
     assert log == [], (name, log)
 
-out, log = run("BLOCK", "no-parent", *wt, extra_env=dict(HC_TERMINAL_ID=""))
-assert "no parent" in out and log == [], log
+out, log = run("BLOCK", "no-lead", *wt, extra_env=dict(HC_TERMINAL_ID=""))
+assert "no Lead" in out and log == [], log
 
 linked = root / "linked"
 git("worktree", "add", "-q", "-b", "other", str(linked))
