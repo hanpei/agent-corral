@@ -79,6 +79,14 @@ expect PASS allowed-more "$ticket" "$base" "$good"
 grep -qxF "WARN deleted: 'docs/old.md'" "$fixture/allowed-more.log"
 expect PASS empty-diff "$ticket" "$good" "$good"
 grep -qxF 'WARN empty diff: base equals candidate content' "$fixture/empty-diff.log"
+git commit -q --allow-empty -m empty
+expect PASS empty-commit "$ticket" "$good" "$(git rev-parse HEAD)"
+grep -qxF 'WARN empty diff: base equals candidate content' "$fixture/empty-commit.log"
+# --no-renames splits an in-scope rename into a deletion and an addition.
+git mv 'docs/with space.md' docs/moved.md
+expect PASS rename-inside "$ticket" "$good" "$(commit rename-inside)"
+grep -qxF "WARN deleted: 'docs/with space.md'" "$fixture/rename-inside.log"
+git checkout -q --detach "$good"
 if grep -q '^WARN' "$fixture/external-contract.log"; then
     echo "unexpected warning without deletions" >&2
     exit 1
@@ -170,6 +178,7 @@ disjoint BLOCK same-file '- a.md' $'- b.md\n- a.md'
 disjoint BLOCK dir-contains-file '- src/' '- src/x.ts'
 disjoint BLOCK file-vs-child '- foo' '- foo/bar.ts'
 disjoint BLOCK case-only '- Src/X.ts' '- src/x.ts'
+disjoint BLOCK nfc-vs-nfd $'- caf\xc3\xa9.md' $'- cafe\xcc\x81.md'
 disjoint BLOCK third-ticket '- a/' '- b/' '- a/deep/'
 disjoint BLOCK invalid-ticket '- a/' 'no list'
 disjoint BLOCK single-ticket '- a/'
