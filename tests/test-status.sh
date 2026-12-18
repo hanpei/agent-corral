@@ -48,7 +48,10 @@ elif args[:3] == ["ls", "--all", "--json"]:
                       turn=1, where="local")
                  for t in data.values() if t["labels"].get("corral.repo") == repo
                  and t["labels"].get("corral.batch") == "batch"]
-    print(json.dumps(dict(hidden_finished=json.loads(os.getenv("HIDDEN", "0")), terminals=summaries)))
+    listing = dict(terminals=summaries)
+    if os.getenv("HIDDEN") != "absent":
+        listing["hidden_finished"] = json.loads(os.getenv("HIDDEN", "0"))
+    print(json.dumps(listing))
     if "AFTER_LS" in os.environ:
         Path(os.environ["MOCK"]).write_text(os.environ["AFTER_LS"])
 else:
@@ -153,6 +156,7 @@ check([dict(record, launch_status="incomplete", resend_status="unknown")], {"t1"
 check([record], {"t1": term}, "hidden_finished=2", extra={"HIDDEN": "2"})
 check([record], {"t1": term}, "hidden_finished='0'", extra={"HIDDEN": '"0"'})
 check([record], {"t1": term}, "hidden_finished=None", extra={"HIDDEN": "null"})
+check([record], {"t1": term}, "hidden_finished=None", extra={"HIDDEN": "absent"})
 # Exit 3 only establishes absence for an individual get, never for ls.
 check([removed], {}, "hc ls exit=3", extra={"FAIL": "ls", "CODE": "3"})
 check([dict(record, worktree_removed=True, branch_removed=True, terminal_removed=True)],
