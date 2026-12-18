@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Start this project's Orchestrator in Herdr, wait until it is ready, and optionally send it work."""
 import argparse
+import fcntl
 import json
+import math
 import os
 import subprocess
 import sys
@@ -25,7 +27,7 @@ def not_typed(result):
 def hc(*args, retry_until=None):
     result = subprocess.run(["hc", *args], capture_output=True, text=True)
     while result.returncode and retry_until and time.monotonic() < retry_until and not_typed(result):
-        time.sleep(1)
+        time.sleep(min(1, max(0, retry_until - time.monotonic())))
         result = subprocess.run(["hc", *args], capture_output=True, text=True)
     if result.returncode:
         raise ValueError(f"hc {args[0]} exit={result.returncode}: {(result.stderr or result.stdout).strip()}")
@@ -57,6 +59,8 @@ def main():
         raise ValueError("no parent terminal: run inside Herdr or pass --parent")
     if not os.path.isabs(a.worktrees):
         raise ValueError("--worktrees must be an absolute path")
+    if not math.isfinite(a.timeout) or a.timeout < 0:
+        raise ValueError("--timeout must be a finite number of seconds, 0 or more")
     worktrees = Path(a.worktrees)
     message = None
     if a.message_file:
@@ -67,25 +71,36 @@ def main():
 
     labels = {"corral.role": "orchestrator", "corral.repo": str(repo)}
     label_args = [arg for k, v in labels.items() for arg in ("--label", f"{k}={v}")]
-    running = hc("ls", "--json", *label_args).get("terminals")
-    if not isinstance(running, list):
-        raise ValueError("hc ls returned no terminal list")
-    if running:
-        found = " ".join(str(t.get("address")) for t in running)
-        raise ValueError(f"an Orchestrator is already running for this project: {found}")
-
-    worktrees.mkdir(parents=True, exist_ok=True)
-    info = hc("run", "--bg", "--json", "--cwd", str(repo), "--parent", a.parent, "--outlive-parent",
-              "--no-notify", *label_args, "codex", "--no-daemon",
-              "--add-dir", str(worktrees), "--add-dir", str(common))
+    # Hold a lock from the duplicate check until the labelled terminal exists.
+    with open(common / "corral-orchestrator.lock", "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError("another corral-orchestrator is starting for this project") from None
+        running = hc("ls", "--json", *label_args).get("terminals")
+        if not isinstance(running, list) or not all(isinstance(t, dict) and t.get("address") for t in running):
+            raise ValueError("hc ls returned an invalid terminal list")
+        if running:
+            found = " ".join(t["address"] for t in running)
+            raise ValueError(f"an Orchestrator is already running for this project: {found}")
+        worktrees.mkdir(parents=True, exist_ok=True)
+        info = hc("run", "--bg", "--json", "--cwd", str(repo), "--parent", a.parent, "--outlive-parent",
+                  "--no-notify", *label_args, "codex", "--no-daemon",
+                  "--add-dir", str(worktrees), "--add-dir", str(common))
     address = info.get("address")
     if not address:
         raise ValueError(f"hc run returned no address: {info}")
 
     # A plain launch is not ready until the agent reports; a message to the caller can end hc wait early.
     deadline = time.monotonic() + a.timeout
+    created = None
     while True:
         detail = hc("get", "--json", address)
+        got = detail.get("labels")
+        if (not isinstance(got, dict) or any(got.get(k) != v for k, v in labels.items())
+                or type(detail.get("created_ms")) is not int or created not in (None, detail["created_ms"])):
+            raise ValueError(f"terminal {address} is not the Orchestrator just started")
+        created = detail["created_ms"]
         status = detail.get("status") if isinstance(detail.get("status"), dict) else {}
         if detail.get("state") != "live":
             raise ValueError(f"Orchestrator {address} is no longer running: state={detail.get('state')}")
@@ -105,8 +120,8 @@ def main():
     if message:
         sent = hc("send", "--json", address, message, retry_until=deadline)
         if sent.get("started") is not True:
-            raise ValueError(f"message to Orchestrator {address} not started: {sent}; read the terminal, "
-                             "clear the blocker and resend it once")
+            raise ValueError(f"message to Orchestrator {address} not started: {sent}; read the terminal; "
+                             "after the blocker is cleared, resend it once by hand")
     print(f"PASS orchestrator {address}")
 
 

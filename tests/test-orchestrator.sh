@@ -30,15 +30,23 @@ args = sys.argv[1:]
 log.append(args)
 calls.write_text(json.dumps(log))
 if args[0] == "ls":
+    if data.get("ls_fail"):
+        print("socket error", file=sys.stderr)
+        sys.exit(7)
     print(json.dumps(dict(hidden_finished=0, terminals=data["running"])))
 elif args[0] == "run":
+    labels = dict(args[i + 1].split("=", 1) for i, a in enumerate(args) if a == "--label")
+    data.setdefault("labels", dict(labels, where="fixture"))
+    Path(os.environ["MOCK"]).write_text(json.dumps(data))
     print(json.dumps(dict(address="t5", agent="codex", cwd=os.getcwd(), parent="t9", state="live", turn=0)))
 elif args[0] == "get":
-    # Each get observes the next status; the last one repeats.
-    seq = data["statuses"]
+    # Each get observes the next status and created_ms; the last one repeats.
+    seq, created = data["statuses"], data["created"]
     status = seq.pop(0) if len(seq) > 1 else seq[0]
+    created_ms = created.pop(0) if len(created) > 1 else created[0]
     Path(os.environ["MOCK"]).write_text(json.dumps(data))
-    print(json.dumps(dict(address="t5", state=data.get("state", "live"), labels={}, created_ms=1,
+    print(json.dumps(dict(address="t5", state=data.get("state", "live"), labels=data["labels"],
+                          created_ms=created_ms,
                           status=None if status is None else dict(app="codex", state=status))))
 elif args[0] == "wait":
     print(json.dumps(dict(ended=False, reason="message", status=None, terminal="t5", turn=0)))
@@ -48,7 +56,7 @@ elif args[0] == "send":
         data["unsettled"] -= 1
         Path(os.environ["MOCK"]).write_text(json.dumps(data))
         print(json.dumps(dict(error=dict(kind="unavailable", message="t5 is still starting",
-                                         hint="nothing was typed; check hc read t5, then retry"))))
+                                         hint=data.get("hint", "nothing was typed; check hc read t5, then retry")))))
         sys.exit(5)
     print(json.dumps(data["send"]))
 else:
@@ -71,10 +79,10 @@ message.write_text("Approved work.\n")
 
 
 def run(verdict, name, *args, cwd=repo, statuses=(None, "idle"), running=(), term="live",
-        send=None, unsettled=0, extra_env=None):
-    state.write_text(json.dumps(dict(statuses=list(statuses), running=list(running), state=term,
-                                     unsettled=unsettled,
-                                     send=send or dict(started=True, status="idle", turn=0))))
+        send=None, unsettled=0, extra_env=None, **mock):
+    state.write_text(json.dumps({**dict(statuses=list(statuses), running=list(running), state=term,
+                                        unsettled=unsettled, created=[1],
+                                        send=send or dict(started=True, status="idle", turn=0)), **mock}))
     calls.unlink(missing_ok=True)
     result = subprocess.run([command, *args], cwd=cwd, env={**env, **(extra_env or {})},
                             capture_output=True, text=True)
@@ -110,6 +118,29 @@ assert "hc send exit=5" in out and 1 < [c[0] for c in log].count("send") < 5, lo
 
 out, log = run("PASS", "no-message", *wt, statuses=("idle",))
 assert [c[0] for c in log] == ["ls", "run", "get"], log
+out, log = run("PASS", "done-is-ready", *wt, statuses=("done",))
+
+out, log = run("BLOCK", "error", *wt, "--message-file", str(message), statuses=(None, "error"))
+assert "t5 is error" in out and "send" not in [c[0] for c in log], log
+
+out, log = run("BLOCK", "other-send-error", *wt, "--message-file", str(message), statuses=("idle",),
+               unsettled=99, hint="check the core log in the state directory")
+assert [c[0] for c in log].count("send") == 1, log
+
+for name, mock in (("wrong-labels", dict(labels={"where": "fixture"})),
+                   ("created-changed", dict(created=[1, 2]))):
+    out, log = run("BLOCK", name, *wt, "--message-file", str(message), **mock)
+    assert "not the Orchestrator just started" in out and "send" not in [c[0] for c in log], (name, log)
+
+for name, mock in (("ls-fails", dict(ls_fail=True)), ("ls-invalid", dict(running=[None]))):
+    out, log = run("BLOCK", name, *wt, **mock)
+    assert [c[0] for c in log] == ["ls"], (name, log)
+
+import fcntl
+with open(repo / ".git" / "corral-orchestrator.lock", "w") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    out, log = run("BLOCK", "locked", *wt)
+    assert "another corral-orchestrator" in out and log == [], log
 
 out, log = run("BLOCK", "already-running", *wt, running=[dict(address="t3", state="live")])
 assert "already running" in out and "t3" in out and [c[0] for c in log] == ["ls"], log
@@ -131,7 +162,9 @@ empty = root / "empty.md"
 empty.write_text("\n")
 for name, args in (("empty-message", [*wt, "--message-file", str(empty)]),
                    ("missing-message", [*wt, "--message-file", str(root / "absent.md")]),
-                   ("relative-worktrees", ["--worktrees", "worktrees"])):
+                   ("relative-worktrees", ["--worktrees", "worktrees"]),
+                   ("nan-timeout", [*wt, "--timeout", "nan"]),
+                   ("negative-timeout", [*wt, "--timeout", "-1"])):
     out, log = run("BLOCK", name, *args)
     assert log == [], (name, log)
 
