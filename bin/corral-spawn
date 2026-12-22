@@ -62,14 +62,14 @@ def require_enabled(repo):
 
 
 def not_typed(result):
-    # hc refuses a send to an agent whose output has not settled, without typing anything.
+    # Only release the resend when hc explicitly confirms it typed nothing.
     try:
         data = json.loads(result.stderr or result.stdout)
     except json.JSONDecodeError:
         return False
     error = data.get("error") if isinstance(data, dict) else None
     hint = error.get("hint") if isinstance(error, dict) else None
-    return (isinstance(error, dict) and error.get("kind") == "unavailable"
+    return (isinstance(error, dict) and error.get("kind") in ("unavailable", "status_mismatch")
             and isinstance(hint, str) and "nothing was typed" in hint)
 
 
@@ -112,15 +112,20 @@ def resend():
             or any(labels.get("corral." + k) != str(task[k]) for k in ("repo", "batch", "task", "attempt"))):
         raise ValueError(f"terminal {address} is not this task's terminal")
     status = detail.get("status") if isinstance(detail.get("status"), dict) else {}
-    if detail.get("state") != "live" or status.get("state") in ("blocked", "error"):
+    turn = detail.get("turn")
+    if type(turn) is not int or turn != 0:
+        raise ValueError(f"terminal {address} is not ready (turn={turn!r}); "
+                         "the first message may have arrived; read the terminal and do not resend")
+    if detail.get("state") != "live" or status.get("state") != "idle":
         raise ValueError(f"terminal {address} is not ready (state={detail.get('state')} status={status.get('state')}); "
-                         "clear the blocker first")
+                         "read the terminal before retrying")
 
     # Mark before sending, so a crash mid-send cannot lead to a second resend.
     task["resend_status"] = "sending"
     write_json(meta, task)
     try:
-        result = subprocess.run(["hc", "send", "--json", address, task["message"]], capture_output=True, text=True)
+        result = subprocess.run(["hc", "send", "--json", "--if", "idle", address, task["message"]],
+                                capture_output=True, text=True)
     except OSError:
         task["resend_status"] = "unknown"
         write_json(meta, task)
@@ -128,7 +133,7 @@ def resend():
     if result.returncode and not_typed(result):
         del task["resend_status"]
         write_json(meta, task)
-        raise ValueError(f"hc typed nothing into {address}; run --resend again once it settles")
+        raise ValueError(f"hc typed nothing into {address}; read the terminal before retrying --resend")
     try:
         sent = json.loads(result.stdout) if not result.returncode else None
     except json.JSONDecodeError:

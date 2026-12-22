@@ -52,7 +52,7 @@ if args[0] == "run":
     fm = {"sent": state["sent"], "started": state["started"], "turn": 1 if state["started"] else 0}
     cwd = args[args.index("--cwd")+1]
     parent = args[args.index("--parent")+1]
-    term = dict(address=address, created_ms=1000+n, labels=labels, state="live",
+    term = dict(address=address, created_ms=1000+n, labels=labels, state="live", status={"state": "idle"},
                 cwd=cwd, parent=parent, template=args[-2], turn=fm["turn"],
                 argv=["sh", "-c", "codex-wt --no-daemon -m test-model -c model_reasoning_effort=high"],
                 first_message=fm)
@@ -74,12 +74,23 @@ elif args[0] == "get":
     save()
     print(json.dumps(state["terms"][args[-1]]))
 elif args[0] == "send":
+    address, message = args[-2:]
+    status = state["terms"][address]["status"]
+    status["state"] = state.pop("status_at_send", status["state"])
+    if "--if" in args and status["state"] != args[args.index("--if") + 1]:
+        error = {"kind": "status_mismatch", "message": f"{address} is {status['state']}, not idle"}
+        if not state.pop("omit_hint", False):
+            error["hint"] = "nothing was typed"
+        save()
+        print(json.dumps({"error": error}), file=sys.stderr)
+        sys.exit(10)
     if state.get("send_unsettled"):
         state["send_unsettled"] -= 1
         save()
         print(json.dumps({"error": {"kind": "unavailable", "message": "still starting",
                                     "hint": "nothing was typed; check hc read, then retry"}}), file=sys.stderr)
         sys.exit(5)
+    state.setdefault("typed", []).append([address, message])
     save()
     print(json.dumps({"started": state.get("send_started", True), "status": "idle", "turn": 1}))
 elif args[0] == "kill":
@@ -420,16 +431,31 @@ spawn("G", commit=cand_c, ok=False, contains="delivery incomplete")
 g = record("G")
 assert g["launch_status"] == "incomplete" and str(contract) in g["message"]
 resend("A", ok=False, contains="only an incomplete launch")
+assert not sends()
 data = state()
+term_g = data["terms"][g["terminal"]]
+for change, reason in ((dict(status={"state": "working"}), "not ready"),
+                       (dict(status={}), "not ready"),
+                       (dict(turn=1), "first message may have arrived"),
+                       (dict(turn=False), "do not resend"),
+                       (dict(turn=0.0), "do not resend"),
+                       (dict(turn="0"), "do not resend"),
+                       (dict(turn=None), "do not resend")):
+    data["terms"][g["terminal"]] = term_g | change
+    change_state(data)
+    resend("G", ok=False, contains=reason)
+    assert not sends() and record("G") == g
+    data = state()
+data["terms"][g["terminal"]] = term_g
 data["started"] = True
 data["send_unsettled"] = 1
 change_state(data)
 resend("G", ok=False, contains="typed nothing")
-assert "resend_status" not in record("G")
+assert "resend_status" not in record("G") and len(sends()) == 1 and not state().get("typed")
 resend("G", contains="PASS resend")
 g = record("G")
 assert g["launch_status"] == "launched" and g["resend_status"] == "launched"
-assert sends()[-1] == ["send", "--json", g["terminal"], g["message"]] and len(sends()) == 2
+assert sends()[-1] == ["send", "--json", "--if", "idle", g["terminal"], g["message"]] and len(sends()) == 2
 resend("G", ok=False, contains="only an incomplete launch")
 assert len(sends()) == 2
 teardown("G", contains="PASS teardown")
@@ -450,6 +476,7 @@ for change, reason in ((dict(created_ms=1), "not this task's terminal"),
     data["terms"][h["terminal"]] = term_h | change
     change_state(data)
     resend("H", ok=False, contains=reason)
+    assert len(sends()) == 2 and record("H") == h
     data = state()
 assert "resend_status" not in record("H") and len(sends()) == 2
 data["terms"][h["terminal"]] = term_h
@@ -474,6 +501,7 @@ data["started"] = True
 change_state(data)
 teardown("H", contains="PASS teardown")
 resend("H", ok=False, contains="already resent once")
+assert len(sends()) == 3
 
 # If hc cannot even start after the record is marked, the outcome is unknown and teardown waits.
 data = state()
@@ -494,6 +522,7 @@ resend("I", ok=False, contains="No such file or directory", extra_env={"PATH": s
 assert record("I")["resend_status"] == "unknown" and len(sends()) == 3
 teardown("I", ok=False, contains="resend outcome unknown")
 resend("I", ok=False, contains="already resent once")
+assert len(sends()) == 3
 i_rec = record("I")
 for name in ("sending", "unknown"):
     (run / "tasks" / "I-1.json").write_text(json.dumps(i_rec | {"resend_status": name}))
@@ -503,5 +532,30 @@ data = state()
 data["started"] = True
 change_state(data)
 teardown("I", contains="PASS teardown")
+
+# A change after get must prevent input. Only an explicit no-input hint permits another try.
+for task, omit_hint in (("J", False), ("K", True)):
+    change_state(state() | dict(started=False))
+    spawn(task, commit=cand_c, ok=False, contains="delivery incomplete")
+    original = record(task)
+    address = original["terminal"]
+    typed = state()["typed"]
+    count = len(sends())
+    change_state(state() | dict(status_at_send="silent", omit_hint=omit_hint))
+    resend(task, ok=False, contains="not started (exit=10)" if omit_hint else "typed nothing")
+    assert state()["typed"] == typed and len(sends()) == count + 1
+    data = state()
+    data["terms"][address]["status"]["state"] = "idle"
+    change_state(data)
+    if omit_hint:
+        assert record(task)["resend_status"] == "unknown"
+        resend(task, ok=False, contains="already resent once")
+        assert len(sends()) == count + 1 and state()["typed"] == typed
+    else:
+        assert record(task) == original
+        resend(task, contains="PASS resend")
+        assert state()["typed"] == typed + [[address, original["message"]]] and len(sends()) == count + 2
+        assert record(task)["resend_status"] == "launched"
+        teardown(task, contains="PASS teardown")
 print("PASS spawn/teardown fixtures")
 PY

@@ -42,7 +42,7 @@ corral-spawn --run-dir "$run" --batch "$batch" --task A --contract "$ticket" \
 默认 attempt=1、branch=task/<batch>-<task>-<attempt>、worktree=<run-dir>/../../<branch>，也可显式 --worktree。reviewer 或 verifier 可用 --no-worktree，--worktree 指定候选所在的 worktree（不由该脚本创建/删除）：有 integration worktree 用它，单票用该任务的 worktree；必须属于本仓库，不新建空目录，否则 agent 会停在目录信任提示。启动前通过 `hc` 状态确认 implementer 已停工，运行 `corral-verify "$checkout" "$candidate"` 核对 HEAD 和工作区，审查期间不改动、不回收；核对固定 SHA，不从正在编辑的 checkout 推断证据。
 创建工作树后立刻登记，hc 返回即记录 terminal、created_ms、argv、launch_config（启动值，不是观察到的运行值）。同一 task/attempt 不重复派发；部分失败保留资源记录，先运行 `corral-status --run-dir "$run"` 对账，再决定是否恢复或新的 attempt。
 - **Herdr 约定**：显式传 `--bg --json --cwd --parent --outlive-parent --no-notify`，保持正确 socket；启动模板由本地环境管理，不纳入项目版本库；启动 Codex 必须带 `--no-daemon`。
-- **异常与等待**：首消息 `sent=false` 或 `started=false` 先读终端，分别确认消息未到达或任务未启动，并确认阻碍已解除后，用 `corral-spawn --resend` 仅补发一次（会更新任务记录），不重复派发；信任或权限对话框不自动确认，交 Lead；超时不是失败。按 `hc --skill` 用 `wait/get/read`，不盲目轮询。用户中断或权限拒绝不重派，其他可恢复中断最多重派一次。
+- **异常与等待**：首消息 `sent=false` 或 `started=false` 先读终端，分别确认消息未到达或任务未启动，确认阻碍已解除、终端为 live/idle 且 `turn` 为整数 0 后，用 `corral-spawn --resend` 仅补发一次（会更新任务记录），不重复派发；信任或权限对话框不自动确认，交 Lead；超时不是失败。按 `hc --skill` 用 `wait/get/read`，不盲目轮询。用户中断或权限拒绝不重派，其他可恢复中断最多重派一次。
 - **并发与 rebase**：实现票默认串行；仅当允许路径不相交、无逻辑依赖且均为低风险票时，Orchestrator 可并行派发，票数不超过 profile 的并行上限（未写为 2），派发前用 `corral-scope --disjoint <ticket>...` 核对路径两两不相交。合入仍逐票 `corral-ff`：先完成先合入，后完成票由 Orchestrator 在其 worktree 中 `rebase` 到最新 `integration` tip（用 `git range-diff` 核对补丁），并把合同与报告的 base 更新为该 tip，在新 SHA 上重跑自测、`corral-scope` 与 `corral-report` 后再 `corral-ff`（旧 PASS 作废）。单票跳过 integration 时，在合入前检查 main 是否前移；若已前移，按同样规则 rebase 到最新 main tip，并对新 SHA 重新完成批末验收。遇 rebase 冲突或重测失败，Orchestrator 不手解代码，退回原 worker 在新 tip 上处理。
 
 ## 验收与合入

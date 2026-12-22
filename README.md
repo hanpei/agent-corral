@@ -86,7 +86,10 @@ worker 报告可先写入沙箱已授权写根，再由 Orchestrator 归档到 `
 - **更新稳定副本**：所有接入项目均无活跃批次时更新到已验证提交（每批在 `STATE.md` 记该 SHA）；若新增 `corral-*` 命令，重跑 `./install.sh`。副本中没有 `INSTALL.md` 说明版本较旧，也不支持 `--uninstall`，先更新再安装或卸载。
 - **Hook 有变**：先用旧版在各接入项目 `corral-ref-guard uninstall`，再更新稳定副本，最后 `corral-ref-guard install`。
 - **更换安装位置**：先在旧副本运行 `./install.sh --uninstall`，再从新副本运行 `./install.sh`，并同步更新各接入项目 `AGENTS.md` 中的稳定副本路径。
-- **首消息未启动**：`sent=false` 读终端确认未到达；`sent=true` 且 `started=false`（信任对话框只是可能原因，并非已证实）读终端确认未启动。解除阻碍后，用 `corral-spawn --resend --run-dir "$run" --task <id> --attempt <n>` 补发一次原消息：它核对终端身份、只允许一次并更新任务记录（不要手动 `hc send`，否则记录停在 incomplete）。不要重新派发 worker。记录显示 `resend_status=sending` 或 `unknown` 时结果不明，先读终端确认是否收到，再人工对账，`corral-teardown` 会拒绝回收。升级前创建的记录没有保存首消息，只能手动补发，该任务回收前 `corral-status` 会一直报 `launch incomplete`。
+- **首消息未启动**：`sent=false` 读终端确认未到达；`sent=true` 且 `started=false`（信任对话框只是可能原因，并非已证实）读终端确认未启动。解除阻碍后，用 `corral-spawn --resend --run-dir "$run" --task <id> --attempt <n>` 补发一次原消息并更新任务记录。不要重新派发 worker 或手动 `hc send`（记录会停在 incomplete）。
+  - 补发前核对终端身份，要求 `state=live`、`status.state=idle` 且 `turn` 为整数 `0`（不接受布尔值或浮点数）。任一不符均 BLOCK，不写 `resend_status`。正在工作或已有 turn 时首消息可能已到达，即使已恢复空闲也要先读终端，不要补发。
+  - 发送时 `hc send --if idle` 再检查空闲状态。仅当 `unavailable` 或 `status_mismatch` 明确提示 `nothing was typed` 时才释放补发机会，先读终端确认仍需补发。记录显示 `resend_status=sending` 或 `unknown` 时结果不明，先读终端确认是否收到，再人工对账，`corral-teardown` 会拒绝回收。
+  - 旧记录若未保存首消息，只能在同样确认未启动且空闲后手动补发，该任务回收前 `corral-status` 会一直报 `launch incomplete`。
 - **不支持的情况**：sparse checkout 的 skip-worktree 标志会被 `corral-verify`/`corral-status` 当作未提交改动而 BLOCK，验收请用完整 checkout；`corral-status` 须在启动该批的主 checkout 中运行，另一个独立 clone 认不出该批的终端。
 
 ## 卸载
