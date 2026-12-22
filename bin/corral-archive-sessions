@@ -48,6 +48,9 @@ class AppServer:
         else:
             reason = f"exited during {method} (exit={code})"
         self.stderr_reader.join(timeout=1)
+        return self.error_with_stderr(reason)
+
+    def error_with_stderr(self, reason):
         tail = self.stderr_tail.decode("utf-8", errors="replace")[-1000:].strip()
         return ValueError(f"codex app-server {reason}" + (f": {tail}" if tail else ""))
 
@@ -70,7 +73,7 @@ class AppServer:
             try:
                 line = self.lines.get(timeout=60)
             except queue.Empty:
-                raise ValueError(f"codex app-server did not answer {method}") from None
+                raise self.error_with_stderr(f"did not answer {method}") from None
             if line is None:
                 raise self.exit_error(method)
             message = json.loads(line)

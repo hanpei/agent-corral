@@ -78,7 +78,7 @@ corral-orchestrator --worktrees /path/to/worktrees/my-project --message-file <�
 沙箱中的 worker 默认不能写自身 worktree 以外的目录（worktree 放在仓内或仓外都一样），因此报告先写入沙箱已授权写根，再由 Orchestrator 归档到 `reports/`。合入主分支、报告和证据已收妥且资源无人使用后，按以下顺序清理。
 
 1. **Orchestrator** 用 `corral-teardown` 回收各任务的终端、worktree 与分支（会结束仍在运行的 worker）。若用过 `integration/<batch>`，确认干净无人使用后以 `git worktree remove` 回收目录并以 `git branch -d` 删分支（不直接删目录或强删）。全部回收且 `corral-status --run-dir "$run"` PASS 后，将精确的 `--run-dir` 路径交给 Lead，不运行归档、不删 run 目录。
-2. **Lead** 在宿主会话运行 `corral-archive-sessions --run-dir "$run"` 预览，确认会话 ID 和启动目录均属本批、目录均已删除，才加 `--apply` 执行一次。若 Lead 的沙箱无法启动 `codex app-server`，仅就该条命令请用户批准提权，不放宽 Orchestrator 沙箱。遇 BLOCK 保留 run 目录并上报用户。
+2. **Lead** 在宿主会话运行 `corral-archive-sessions --run-dir "$run"` 预览，确认会话 ID 和启动目录均属本批、目录均已删除，才加 `--apply` 执行一次。`codex app-server` 60 秒无应答时，报错会附上已收集的 stderr 尾部（如有）。若 Lead 的沙箱无法启动 `codex app-server`，仅就该条命令请用户批准提权，不放宽 Orchestrator 沙箱。遇 BLOCK 保留 run 目录并上报用户。
 3. **Lead** 记录会话 ID 和恢复命令 `codex unarchive <id>`，收妥总结和证据，将长期资料移入 `_notes/` 后再删 `_runs/<batch>/`。主仓、稳定副本与 `_notes/` 永不随批次清理。
 
 ## 维护与排障

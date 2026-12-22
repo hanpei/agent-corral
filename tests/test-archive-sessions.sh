@@ -35,6 +35,20 @@ if sys.argv[1:] == ["app-server"]:
         msg = json.loads(line)
         state["calls"].append(msg.get("method"))
         path.write_text(json.dumps(state))
+        if state.get("broken_pipe"):
+            # Close the read end before replying so the client's next write must fail.
+            os.close(0)
+            print(json.dumps({"id": msg["id"], "result": {}}), flush=True)
+            print("input closed", file=sys.stderr)
+            sys.exit(7)
+        if state.get("close_stdout"):
+            os.close(1)
+            print("waiting for stdin EOF", file=sys.stderr, flush=True)
+            continue
+        if state.get("no_answer"):
+            sys.stderr.buffer.write(b"discard me" + b"x" * 8192 + b"\\xffno reply")
+            sys.stderr.flush()
+            continue
         if "id" not in msg:
             continue
         print(json.dumps({"method": "configWarning", "params": {}}), flush=True)
@@ -139,6 +153,31 @@ assert "BLOCK archive-sessions: codex app-server exited during initialize (exit=
 assert "sandbox denied" in error and "discard me" not in error and len(error) < 1200
 assert state()["calls"] == [] and archived() == ["old"]
 set_state(early_exit=False)
+
+# 'initialized' is a notification: only a write failure can report this method.
+set_state(broken_pipe=True)
+error = command(repo, archive, "--run-dir", run, "--apply", ok=False).stderr
+assert "exited during initialized (exit=7): input closed" in error, error
+assert state()["calls"] == ["initialize"] and archived() == ["old"]
+
+# EOF without exit: the mock stays alive until the client closes stdin.
+set_state(broken_pipe=False, close_stdout=True, calls=[])
+error = command(repo, archive, "--run-dir", run, "--apply", ok=False).stderr
+assert "closed the pipe during initialize without exiting: waiting for stdin EOF" in error, error
+assert state()["calls"] == ["initialize"] and archived() == ["old"]
+
+# Shorten only the queue timeout in a disposable copy.
+short = root / "short-timeout"
+source = archive.read_text()
+assert source.count("self.lines.get(timeout=60)") == 1
+short.write_text(source.replace("self.lines.get(timeout=60)", "self.lines.get(timeout=1)"))
+short.chmod(0o755)
+set_state(close_stdout=False, no_answer=True, calls=[])
+error = command(repo, short, "--run-dir", run, "--apply", ok=False).stderr
+assert "BLOCK archive-sessions: codex app-server did not answer initialize" in error, error
+assert "no reply" in error and "discard me" not in error and len(error) < 1200, error
+assert state()["calls"] == ["initialize"] and archived() == ["old"]
+set_state(no_answer=False, calls=[])
 
 # Preview lists only sessions in this batch's deleted directories, across pages.
 out = command(repo, archive, "--run-dir", run, contains="preview: 2 Codex session(s) in 1 deleted").stdout
