@@ -75,7 +75,7 @@ corral-orchestrator --worktrees /path/to/worktrees/my-project --message-file <�
 └── task/<batch>-<id>-<attempt>/ # git worktree add（corral-spawn 创建），批末回收
 ```
 
-worker 报告可先写入沙箱已授权写根，再由 Orchestrator 归档到 `reports/`。合入主分支、报告和证据已收妥且资源无人使用后，按以下顺序清理。
+沙箱中的 worker 默认不能写自身 worktree 以外的目录（worktree 放在仓内或仓外都一样），因此报告先写入沙箱已授权写根，再由 Orchestrator 归档到 `reports/`。合入主分支、报告和证据已收妥且资源无人使用后，按以下顺序清理。
 
 1. **Orchestrator** 用 `corral-teardown` 回收各任务的终端、worktree 与分支（会结束仍在运行的 worker）。若用过 `integration/<batch>`，确认干净无人使用后以 `git worktree remove` 回收目录并以 `git branch -d` 删分支（不直接删目录或强删）。全部回收且 `corral-status --run-dir "$run"` PASS 后，将精确的 `--run-dir` 路径交给 Lead，不运行归档、不删 run 目录。
 2. **Lead** 在宿主会话运行 `corral-archive-sessions --run-dir "$run"` 预览，确认会话 ID 和启动目录均属本批、目录均已删除，才加 `--apply` 执行一次。若 Lead 的沙箱无法启动 `codex app-server`，仅就该条命令请用户批准提权，不放宽 Orchestrator 沙箱。遇 BLOCK 保留 run 目录并上报用户。
@@ -90,6 +90,7 @@ worker 报告可先写入沙箱已授权写根，再由 Orchestrator 归档到 `
   - 补发前核对终端身份，要求 `state=live`、`status.state=idle` 且 `turn` 为整数 `0`（不接受布尔值或浮点数）。任一不符均 BLOCK，不写 `resend_status`。正在工作或已有 turn 时首消息可能已到达，即使已恢复空闲也要先读终端，不要补发。
   - 发送时 `hc send --if idle` 再检查空闲状态。仅当 `unavailable` 或 `status_mismatch` 明确提示 `nothing was typed` 时才释放补发机会，先读终端确认仍需补发。记录显示 `resend_status=sending` 或 `unknown` 时结果不明，先读终端确认是否收到，再人工对账，`corral-teardown` 会拒绝回收。
   - 旧记录若未保存首消息，只能在同样确认未启动且空闲后手动补发，该任务回收前 `corral-status` 会一直报 `launch incomplete`。
+- **worker 在 worktree 中提交被拒**：linked worktree 的 Git 元数据分两处，Codex 的 workspace-write 沙箱会单独保护该 worktree 自己的 gitdir。只授权 `.git`（如 `--add-dir .git`）时仍会报 `index.lock: Operation not permitted`（Codex v0.179.0 实测）。需要提交的 worker 应把 `git rev-parse --path-format=absolute --git-common-dir` 与 `git rev-parse --absolute-git-dir` 两个目录都加入 `sandbox_workspace_write.writable_roots`；不提交的 reviewer/verifier 不必授权。主仓库已信任时，Codex 与 Claude Code 在其 linked worktree 中不会再弹信任对话框。
 - **不支持的情况**：sparse checkout 的 skip-worktree 标志会被 `corral-verify`/`corral-status` 当作未提交改动而 BLOCK，验收请用完整 checkout；`corral-status` 须在启动该批的主 checkout 中运行，另一个独立 clone 认不出该批的终端。
 
 ## 卸载
