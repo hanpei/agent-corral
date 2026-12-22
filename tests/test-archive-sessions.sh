@@ -25,6 +25,12 @@ from pathlib import Path
 path = Path(os.environ["MOCK_CODEX_STATE"])
 state = json.loads(path.read_text())
 if sys.argv[1:] == ["app-server"]:
+    if state.get("early_exit"):
+        import time
+        os.close(1)  # stdout EOF can precede stderr and the exit code.
+        time.sleep(0.1)
+        sys.stderr.buffer.write(b"discard me" + b"x" * 1048576 + b"\\xffsandbox denied")
+        sys.exit(1)
     for line in sys.stdin:
         msg = json.loads(line)
         state["calls"].append(msg.get("method"))
@@ -64,14 +70,14 @@ else:
 
 def command(cwd, *args, ok=True, contains=None, extra_env=None):
     argv = list(map(str, args))
-    result = subprocess.run(argv, cwd=cwd, env=env | (extra_env or {}), text=True, capture_output=True)
+    result = subprocess.run(argv, cwd=cwd, env=env | (extra_env or {}), text=True, capture_output=True, timeout=20)
     print("$ " + shlex.join(argv), flush=True)
     print(result.stdout + result.stderr, end="")
     print(f"exit={result.returncode}", flush=True)
     assert (result.returncode == 0) == ok, result
     if contains:
         assert contains in result.stdout + result.stderr, result
-    return result.stdout
+    return result
 
 def fixture(name, enabled=True):
     repo = root / name
@@ -126,8 +132,16 @@ command(other, archive, "--run-dir", run, ok=False, contains="does not belong")
 command(repo, archive, "--run-dir", root / "missing", ok=False, contains="no task records")
 assert state()["calls"] == []
 
+# A noisy early exit must block with the real exit code and only the stderr tail.
+set_state(early_exit=True)
+error = command(repo, archive, "--run-dir", run, "--apply", ok=False).stderr
+assert "BLOCK archive-sessions: codex app-server exited during initialize (exit=1)" in error
+assert "sandbox denied" in error and "discard me" not in error and len(error) < 1200
+assert state()["calls"] == [] and archived() == ["old"]
+set_state(early_exit=False)
+
 # Preview lists only sessions in this batch's deleted directories, across pages.
-out = command(repo, archive, "--run-dir", run, contains="preview: 2 Codex session(s) in 1 deleted")
+out = command(repo, archive, "--run-dir", run, contains="preview: 2 Codex session(s) in 1 deleted").stdout
 assert "would archive impl" in out and "would archive review" in out and "skip t3-1.json" in out
 assert "live" not in out and "foreign" not in out and archived() == ["old"]
 assert state()["calls"][:2] == ["initialize", "initialized"]

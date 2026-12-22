@@ -41,8 +41,8 @@ corral-orchestrator --worktrees /path/to/worktrees/my-project --message-file <�
 
 | 角色 | 职责 |
 | --- | --- |
-| **Lead** | 对接用户，定目标、范围与验收标准并汇报交付；不拆技术票、不派 worker、不写代码。 |
-| **Orchestrator** | 拆票、写合同、派发并核验范围/报告，完成快进与清理；不擅改范围。 |
+| **Lead** | 对接用户，定目标、范围与验收标准并汇报交付，负责批末会话归档和 run 目录清理；不拆技术票、不派 worker、不写代码。 |
+| **Orchestrator** | 拆票、写合同、派发并核验范围/报告，完成快进、资源回收与交接；不擅改范围。 |
 | **Worker** | `implementer` 在限定路径提交并写报告；`reviewer`/`verifier` 只读核验并写报告；不派子 agent。 |
 | **Advisor**（可选） | 只读参谋（方案评审、流程评估、UX 走查），不进派发与验收主链路。 |
 
@@ -61,7 +61,7 @@ corral-orchestrator --worktrees /path/to/worktrees/my-project --message-file <�
 | `corral-report` | 否 | 校验报告头精确 `base`/`candidate` SHA、`verdict=PASS` 及三段必选章节。 |
 | `corral-ff` | 是 | 核对目标分支（推荐 `--ref`）、旧 SHA 与未跟踪/忽略碰撞后，执行 `--ff-only` 快进。 |
 | `corral-teardown` | 是 | 核对终端身份、`hc` 会话、干净工作区（无 ignored）且已合主分支后，回收单任务资源（禁用 `--force`/`-D`）。 |
-| `corral-archive-sessions` | 是 | 批末列出本批在已删除目录中启动的 Codex 会话，加 `--apply` 归档（可 `codex unarchive` 恢复）。 |
+| `corral-archive-sessions` | 是 | 批末由 Lead 列出本批在已删除目录中启动的 Codex 会话，加 `--apply` 归档（可 `codex unarchive` 恢复）。 |
 
 `corral-orchestrator`、`corral-spawn`、`corral-teardown` 用 `--help` 查参数，其余用法见 [`workflow.md`](workflow.md)。
 
@@ -75,7 +75,11 @@ corral-orchestrator --worktrees /path/to/worktrees/my-project --message-file <�
 └── task/<batch>-<id>-<attempt>/ # git worktree add（corral-spawn 创建），批末回收
 ```
 
-worker 报告可先写入沙箱已授权写根，再由 Orchestrator 归档到 `reports/`。合入主分支、报告和证据已收妥且资源无人使用后，任务的终端、worktree 与分支由 `corral-teardown` 回收（会结束仍在运行的 worker）；若用过 `integration/<batch>`，确认干净无人使用后以 `git worktree remove` 回收目录并以 `git branch -d` 删分支（不直接删目录或强删）。总结和证据收妥后，用 `corral-archive-sessions` 归档本批 Codex 会话，长期资料移入 `_notes/`，再删 `_runs/<batch>/`；主仓、稳定副本与 `_notes/` 永不随批次清理。
+worker 报告可先写入沙箱已授权写根，再由 Orchestrator 归档到 `reports/`。合入主分支、报告和证据已收妥且资源无人使用后，按以下顺序清理。
+
+1. **Orchestrator** 用 `corral-teardown` 回收各任务的终端、worktree 与分支（会结束仍在运行的 worker）。若用过 `integration/<batch>`，确认干净无人使用后以 `git worktree remove` 回收目录并以 `git branch -d` 删分支（不直接删目录或强删）。全部回收且 `corral-status --run-dir "$run"` PASS 后，将精确的 `--run-dir` 路径交给 Lead，不运行归档、不删 run 目录。
+2. **Lead** 在宿主会话运行 `corral-archive-sessions --run-dir "$run"` 预览，确认会话 ID 和启动目录均属本批、目录均已删除，才加 `--apply` 执行一次。若 Lead 的沙箱无法启动 `codex app-server`，仅就该条命令请用户批准提权，不放宽 Orchestrator 沙箱。遇 BLOCK 保留 run 目录并上报用户。
+3. **Lead** 记录会话 ID 和恢复命令 `codex unarchive <id>`，收妥总结和证据，将长期资料移入 `_notes/` 后再删 `_runs/<batch>/`。主仓、稳定副本与 `_notes/` 永不随批次清理。
 
 ## 维护与排障
 

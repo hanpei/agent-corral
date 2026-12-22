@@ -11,12 +11,13 @@
 - **Lead**（用户对接人）
   - 跟你聊需求、定产品/范围/交互与验收标准、收待决事项和复盘；用户确认后整理为批准的需求（目标、范围、验收点、限制）与固定 ref 发给 Orchestrator（批次授权内可决定细节）。
   - 用户未给出 Orchestrator 地址时，把批准的需求写入文件，运行 `corral-orchestrator --worktrees <profile 的 worktree 根> --message-file <文件>` 拉起并发送，或用用户给定的启动方式，不自行拼 `hc run` 参数；BLOCK 时读终端，不重复拉起；需求未送达时按 README 解除阻碍后只补发一次；信任或权限对话框交用户。
+  - 接收 Orchestrator 交来的精确 `--run-dir` 路径，在宿主会话核对并归档本批 Codex 会话，保留长期资料后删除该批 run 目录；BLOCK 时上报用户。
   - 经用户确认可直接提交纯文档/流程变更（不触及产品代码与在途票）；产品清理完成后向用户汇报并直接提交简短验收总结，不再另开记录 worker。
   - 不拆技术票、不选 worker 档位、不派 worker、不写应用代码、不代判验收 PASS。
 - **Orchestrator**（调度人）
-  - 负责把批准的需求拆票、编写每票合同、按复杂度选择 worker 档位，并完成派发、核对报告/证据、验收、FF 与清理；不写应用代码。
+  - 负责把批准的需求拆票、编写每票合同、按复杂度选择 worker 档位，并完成派发、核对报告/证据、验收、FF 与资源回收，交 Lead 归档；不写应用代码。
   - 不改需求和范围；遇范围扩张、数据丢失风险/新增依赖、风险接受、权限拒绝、例外清理或用户待决事项均退回 Lead，不直接向用户另行要决定。
-  - 授权批次持续到 `main` 合入、项目交付构建与清理，除非阻断或用户叫停；不 push，全局配置/dotfiles 变更须另出精确 diff 获批。
+  - 授权批次持续到 `main` 合入、项目交付构建、资源回收与交接，除非阻断或用户叫停；不 push，全局配置/dotfiles 变更须另出精确 diff 获批。
 - **Worker**（implementer / reviewer / verifier）
   - 一次一项任务，不再派子 agent；implementer 只在自身 worktree 任务分支提交，reviewer 只读固定候选，verifier 在独立目录验证且不改源码/ref。
   - 不得移动其他 ref、merge/rebase/push、绕开 hook 或权限；真实用户数据、真实 App、全局设置等遵守项目禁令。
@@ -75,8 +76,9 @@ base=<full-sha>
   - `corral-teardown` 核对 JSON 中的项目、标签与 `created_ms`，仅用普通 `git worktree remove` / `branch -d`（绝不用 `--force` / `-D`）。
   - 若用过 integration：确认已合入主分支、worktree 干净且无人使用后，依次执行 `git worktree remove` 与 `git branch -d integration/<batch>`；`corral-teardown` 不处理它们。
   - 独占验证副本、构建目录或外部证据按本批清单人工回收；有未知占用或异常立即停下，不扩大清理范围。`corral-teardown` 遇到 ignored 文件会 BLOCK：先归档其中的证据，再按项目 profile 列出的生成物目录（例如 `node_modules/`、`target/`）预览并清理，不碰用户数据。
-  - 本批任务与 integration 回收后、删除 `<run-dir>` 前，运行 `corral-archive-sessions --run-dir "$run"` 预览本批在已删除目录中启动的 Codex 会话（含只读 reviewer/verifier），由 Orchestrator 核对无异常后直接加 `--apply` 归档（仅 BLOCK 时上报），可用 `codex unarchive <id>` 恢复。仍存在的目录会跳过：不再保留的失败 attempt worktree 先按上条人工回收再运行，否则其会话会随 run 目录删除而无从归档。Claude Code 会话由其 `cleanupPeriodDays` 自动清除，不处理。
-  - 批末验收总结及证据收妥后，需长期保留的资料先移入仓外 `_notes/`，其余随整个 `<run-dir>` 人工删除；不清理 `_notes/`。
+  - Orchestrator 完成全部 teardown 和 integration 回收后，运行 `corral-status --run-dir "$run"`，PASS 后将精确的 `--run-dir` 路径交给 Lead，不运行归档、不删 run 目录。归档会跳过仍存在的目录，不再保留的失败 attempt worktree 须在交接前按上条人工回收。
+  - Lead 在宿主会话运行 `corral-archive-sessions --run-dir "$run"` 预览，确认会话 ID 和启动目录均属本批（含只读 reviewer/verifier）、目录均已删除，才加 `--apply` 执行一次。若 Lead 的沙箱无法启动 `codex app-server`，仅就该条命令请用户批准提权，不放宽 Orchestrator 沙箱。遇 BLOCK 保留 run 目录并上报用户。Claude Code 会话由其 `cleanupPeriodDays` 自动清除，不处理。
+  - Lead 记录已归档会话 ID 和恢复命令 `codex unarchive <id>`，收妥批末验收总结及证据，将长期资料移入仓外 `_notes/` 后再人工删除本批 `<run-dir>`，不清理 `_notes/`。
 - **进程与沙箱豁免**：
   - dev server 在同一 exec 会话内启停（stdin stop / 信号 / 超时），不写 pidfile，不用 `ps` / `pgrep` / 跨会话 `kill` / `rm -f`；`hc kill/rm` 不保证清除 detached 进程。
   - 非必要 helper 被拒时直接放弃并记入报告；`pack-refs` 拒绝在主命令成功、保护 ref 未变且工作区符合预期时仅记录；`mise` 跟踪配置写拒绝在工具已成功装载时继续使用已验证工具链。

@@ -26,10 +26,30 @@ class AppServer:
 
     def __init__(self):
         self.proc = subprocess.Popen(["codex", "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                     stderr=subprocess.DEVNULL, text=True)
+                                     stderr=subprocess.PIPE, text=True)
         self.lines = queue.Queue()
         self.last_id = 0
+        self.stderr_tail = b""
+        self.stderr_reader = threading.Thread(target=self.read_stderr, daemon=True)
+        self.stderr_reader.start()
         threading.Thread(target=self.read, daemon=True).start()
+
+    def read_stderr(self):
+        # Drain independently of JSON-RPC, even for long lines or non-UTF-8 output.
+        while chunk := self.proc.stderr.buffer.read1(8192):
+            self.stderr_tail = (self.stderr_tail + chunk)[-4000:]
+
+    def exit_error(self, method):
+        # EOF can precede process exit; a descendant may also keep stderr open.
+        try:
+            code = self.proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            reason = f"closed the pipe during {method} without exiting"
+        else:
+            reason = f"exited during {method} (exit={code})"
+        self.stderr_reader.join(timeout=1)
+        tail = self.stderr_tail.decode("utf-8", errors="replace")[-1000:].strip()
+        return ValueError(f"codex app-server {reason}" + (f": {tail}" if tail else ""))
 
     def read(self):
         for line in self.proc.stdout:
@@ -37,8 +57,11 @@ class AppServer:
         self.lines.put(None)
 
     def send(self, message):
-        self.proc.stdin.write(json.dumps(message) + "\n")
-        self.proc.stdin.flush()
+        try:
+            self.proc.stdin.write(json.dumps(message) + "\n")
+            self.proc.stdin.flush()
+        except BrokenPipeError:
+            raise self.exit_error(message["method"]) from None
 
     def call(self, method, params):
         self.last_id += 1
@@ -49,7 +72,7 @@ class AppServer:
             except queue.Empty:
                 raise ValueError(f"codex app-server did not answer {method}") from None
             if line is None:
-                raise ValueError(f"codex app-server exited during {method} (exit={self.proc.poll()})")
+                raise self.exit_error(method)
             message = json.loads(line)
             if message.get("id") != self.last_id:
                 continue  # notifications

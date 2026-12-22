@@ -41,8 +41,8 @@ It starts Codex in Herdr with fixed flags (`--no-daemon`, write access to the wo
 
 | Role | Responsibility |
 | --- | --- |
-| **Lead** | Works with the user on goals, scope, acceptance criteria, and delivery; never splits technical tickets, spawns workers, or writes code. |
-| **Orchestrator** | Splits approved work, writes contracts, dispatches workers, verifies scope/reports, fast-forward merges, and cleans up; never changes scope unilaterally. |
+| **Lead** | Works with the user on goals, scope, acceptance criteria, and delivery. Archives sessions and removes the run directory at batch end. Never splits technical tickets, spawns workers, or writes code. |
+| **Orchestrator** | Splits approved work, writes contracts, dispatches workers, verifies scope/reports, fast-forward merges, reclaims resources, and hands off to the Lead. Never changes scope unilaterally. |
 | **Worker** | `implementer` commits within allowed paths and writes a report; `reviewer`/`verifier` verify read-only and write reports; no sub-agents. |
 | **Advisor** *(optional)* | Read-only second opinion (design reviews, workflow audits, UX walkthroughs) outside the dispatch/approval path. |
 
@@ -61,7 +61,7 @@ See [`workflow.md`](workflow.md) for details.
 | `corral-report` | No | Validate exact `base`/`candidate` SHAs, `verdict=PASS`, and the three required report sections. |
 | `corral-ff` | Yes | Verify target branch (`--ref` recommended), old SHA, and untracked/ignored collisions before `--ff-only`. |
 | `corral-teardown` | Yes | Verify terminal identity, `hc` session, clean worktree (no ignored files), and merge into main before removing one task's resources (never `--force`/`-D`). |
-| `corral-archive-sessions` | Yes | At batch end, list the Codex sessions the batch started in now-deleted directories; `--apply` archives them (`codex unarchive` restores). |
+| `corral-archive-sessions` | Yes | At batch end, the Lead lists the Codex sessions the batch started in now-deleted directories; `--apply` archives them (`codex unarchive` restores). |
 
 Run `--help` on `corral-orchestrator`, `corral-spawn` and `corral-teardown` for flags; see [`workflow.md`](workflow.md) for other usage.
 
@@ -75,7 +75,11 @@ Run `--help` on `corral-orchestrator`, `corral-spawn` and `corral-teardown` for 
 └── task/<batch>-<id>-<attempt>/ # git worktree add (created by corral-spawn), removed after batch
 ```
 
-Workers may write reports to another sandbox-authorized root before the Orchestrator archives them into `reports/`. Once a task is merged into `main`, its report and evidence are collected, and nothing is using its resources, remove its terminal, worktree, and branch via `corral-teardown` (this ends a worker that is still running); if `integration/<batch>` was used, once clean and unused, remove its worktree with `git worktree remove` and delete the branch with `git branch -d` (never delete directories directly or force-delete). Once the summary and evidence are collected, archive the batch's Codex sessions with `corral-archive-sessions`, move long-term notes into `_notes/`, and delete `_runs/<batch>/`; the main repo, stable clone, and `_notes/` are never cleaned with batches.
+Workers may write reports to another sandbox-authorized root before the Orchestrator archives them into `reports/`. Once the work is merged into `main`, reports and evidence are collected, and resources are unused, clean up in order.
+
+1. The **Orchestrator** removes each task’s terminal, worktree, and branch via `corral-teardown` (this ends a worker that is still running). If `integration/<batch>` was used, once clean and unused, remove its worktree with `git worktree remove` and delete the branch with `git branch -d` (never delete directories directly or force-delete). After all removals and a PASS from `corral-status --run-dir "$run"`, give the Lead the exact `--run-dir` path. Leave session archiving and run directory removal to the Lead.
+2. The **Lead** previews with `corral-archive-sessions --run-dir "$run"` in the host session. Confirm that each session ID and launch directory belongs to this batch and that every listed directory has been deleted. Only then run the command once with `--apply`. If the Lead’s sandbox prevents `codex app-server` from starting, ask the user to approve elevation for that command alone. Keep the Orchestrator’s sandbox unchanged. On BLOCK, retain the run directory and report to the user.
+3. The **Lead** records the session IDs and recovery command `codex unarchive <id>`, collects the summary and evidence, moves long-term material into `_notes/`, then deletes `_runs/<batch>/`. Batch cleanup never removes the main repo, stable clone, or `_notes/`.
 
 ## Maintenance & Troubleshooting
 
