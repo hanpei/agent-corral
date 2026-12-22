@@ -50,6 +50,7 @@ if args[0] == "run":
     state["next"] += 1
     address = f"t{n}"
     fm = {"sent": state["sent"], "started": state["started"], "turn": 1 if state["started"] else 0}
+    fm = state.pop("first_message", fm)
     cwd = args[args.index("--cwd")+1]
     parent = args[args.index("--parent")+1]
     term = dict(address=address, created_ms=1000+n, labels=labels, state="live", status={"state": "idle"},
@@ -400,6 +401,24 @@ assert e["launch_config"] == dict(model="test-model", effort="high")
 teardown("E", contains="PASS teardown")
 assert not Path(e["worktree"]).exists()
 
+# A zero turn can accompany a confirmed start. Only a boolean true confirms it.
+for name, fields in (("missing", {}), ("null", {"started": None}), ("number", {"started": 1}),
+                     ("confirmed", {"started": True})):
+    fm = dict(sent=True, turn=0, **fields)
+    before = len(state()["calls"])
+    change_state(state() | dict(first_message=fm))
+    confirmed = name == "confirmed"
+    spawn(name, "--no-worktree", commit=cand_c, ok=confirmed,
+          contains="PASS spawn" if confirmed else "read the terminal to confirm the task did not start")
+    task = record(name)
+    assert task["launch_status"] == ("launched" if confirmed else "incomplete")
+    assert json.dumps(task["first_message"]) == json.dumps(fm) and "resend_status" not in task
+    term = state()["terms"][task["terminal"]]
+    assert task["created_ms"] == term["created_ms"] and task["argv"] == term["argv"]
+    assert task["launch_config"] == dict(model="test-model", effort="high")
+    assert [c[0] for c in state()["calls"][before:]] == ["run", "get"]
+    teardown(name, contains="PASS teardown")
+
 # If hc get fails after hc run returns address, known terminal must still be recorded and teardown must block.
 data = state()
 data["started"] = True
@@ -434,6 +453,15 @@ resend("A", ok=False, contains="only an incomplete launch")
 assert not sends()
 data = state()
 term_g = data["terms"][g["terminal"]]
+without_turn = {k: v for k, v in term_g.items() if k != "turn"}
+for change, reason in ((dict(state="finished"), "not ready (state=finished status=idle)"),
+                       (dict(status={"state": "working"}), "not ready (state=live status=working)"),
+                       ({}, "not ready (turn=None)")):
+    data["terms"][g["terminal"]] = without_turn | change
+    change_state(data)
+    resend("G", ok=False, contains=reason)
+    assert not sends() and record("G") == g and "resend_status" not in g
+    data = state()
 for change, reason in ((dict(status={"state": "working"}), "not ready"),
                        (dict(status={}), "not ready"),
                        (dict(turn=1), "first message may have arrived"),

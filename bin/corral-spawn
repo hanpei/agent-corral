@@ -112,13 +112,13 @@ def resend():
             or any(labels.get("corral." + k) != str(task[k]) for k in ("repo", "batch", "task", "attempt"))):
         raise ValueError(f"terminal {address} is not this task's terminal")
     status = detail.get("status") if isinstance(detail.get("status"), dict) else {}
+    if detail.get("state") != "live" or status.get("state") != "idle":
+        raise ValueError(f"terminal {address} is not ready (state={detail.get('state')} status={status.get('state')}); "
+                         "read the terminal before retrying")
     turn = detail.get("turn")
     if type(turn) is not int or turn != 0:
         raise ValueError(f"terminal {address} is not ready (turn={turn!r}); "
                          "the first message may have arrived; read the terminal and do not resend")
-    if detail.get("state") != "live" or status.get("state") != "idle":
-        raise ValueError(f"terminal {address} is not ready (state={detail.get('state')} status={status.get('state')}); "
-                         "read the terminal before retrying")
 
     # Mark before sending, so a crash mid-send cannot lead to a second resend.
     task["resend_status"] = "sending"
@@ -251,13 +251,14 @@ def main():
         raise ValueError(f"hc get {address} label mismatch; see {meta}")
 
     fm = first_message if isinstance(first_message, dict) else {}
-    delivered = launch.returncode == 0 and fm.get("sent") is True and fm.get("started") is not False
+    delivered = launch.returncode == 0 and fm.get("sent") is True and fm.get("started") is True
     task.update(created_ms=detail["created_ms"], argv=detail["argv"],
                 launch_config=parse_launch_config(detail["argv"]),
                 launch_status="launched" if delivered else "incomplete")
     write_json(meta, task)
     if not delivered:
-        raise ValueError(f"hc launch/task delivery incomplete at {task['terminal']}: {first_message}; see {meta}")
+        raise ValueError(f"hc launch/task delivery incomplete at {task['terminal']}: {first_message}; "
+                         f"read the terminal to confirm the task did not start before using --resend; see {meta}")
     print(f"PASS spawn {task['terminal']} {meta}")
 
 
