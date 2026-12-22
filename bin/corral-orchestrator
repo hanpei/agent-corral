@@ -95,9 +95,10 @@ def main():
     # A plain launch is not ready until the agent reports; a message to the caller can end hc wait early.
     deadline = time.monotonic() + a.timeout
     created = None
+    last = None
 
     def observe():
-        nonlocal created
+        nonlocal created, last
         detail = hc("get", "--json", address)
         got = detail.get("labels")
         if (not isinstance(got, dict) or any(got.get(k) != v for k, v in labels.items())
@@ -110,12 +111,19 @@ def main():
         if status.get("state") in ("blocked", "error"):
             raise ValueError(f"Orchestrator {address} is {status['state']}: read the terminal; "
                              "leave trust or permission dialogs to the user")
+        last = detail["state"], status.get("state"), detail.get("turn")
         return status.get("state") in ("idle", "done")
 
     while not observe():
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise ValueError(f"Orchestrator {address} not ready after {a.timeout:g}s: read the terminal")
+            state, status_state, turn = last
+            hint = "read the terminal"
+            if status_state is None:
+                hint += ("; possible trust or permission dialog (Codex trust prompts do not report blocked); "
+                         "leave dialogs to the user")
+            raise ValueError(f"Orchestrator {address} not ready after {a.timeout:g}s "
+                             f"(state={state} status.state={status_state} turn={turn}): {hint}")
         started = time.monotonic()
         hc("wait", "--json", "--timeout", str(max(1, int(remaining))), address)
         if time.monotonic() - started < 0.2:

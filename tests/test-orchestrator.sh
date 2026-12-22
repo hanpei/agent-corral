@@ -46,9 +46,11 @@ elif args[0] == "get":
     status = seq.pop(0) if len(seq) > 1 else seq[0]
     created_ms = created.pop(0) if len(created) > 1 else created[0]
     Path(os.environ["MOCK"]).write_text(json.dumps(data))
-    print(json.dumps(dict(address="t5", state=data.get("state", "live"), labels=data["labels"],
-                          created_ms=created_ms,
-                          status=None if status is None else dict(app="codex", state=status))))
+    detail = dict(address="t5", state=data.get("state", "live"), labels=data["labels"],
+                  created_ms=created_ms, turn=sum(c[0] == "get" for c in log))
+    if status != "missing":
+        detail["status"] = dict(app="codex", state=status) if isinstance(status, str) else status
+    print(json.dumps(detail))
 elif args[0] == "wait":
     print(json.dumps(dict(ended=False, reason="message", status=None, terminal="t5", turn=0)))
 elif args[0] == "send":
@@ -120,7 +122,7 @@ out, log = run("BLOCK", "reused-during-retry", *wt, "--message-file", str(messag
 assert "not the Orchestrator just started" in out and [c[0] for c in log].count("send") == 1, log
 
 out, log = run("BLOCK", "error-before-send", *wt, "--message-file", str(message), statuses=("idle", "error"))
-assert "t5 is error" in out and "send" not in [c[0] for c in log], log
+assert "t5 is error" in out and [c[0] for c in log] == ["ls", "run", "get", "get"], log
 
 out, log = run("BLOCK", "list-hint", *wt, "--message-file", str(message), statuses=("idle",), unsettled=99,
                send_error=dict(error=dict(kind="unavailable", hint=["nothing was typed"])))
@@ -139,7 +141,7 @@ assert [c[0] for c in log] == ["ls", "run", "get"], log
 out, log = run("PASS", "done-is-ready", *wt, statuses=("done",))
 
 out, log = run("BLOCK", "error", *wt, "--message-file", str(message), statuses=(None, "error"))
-assert "t5 is error" in out and "send" not in [c[0] for c in log], log
+assert "t5 is error" in out and [c[0] for c in log] == ["ls", "run", "get", "wait", "get"], log
 
 out, log = run("BLOCK", "other-send-error", *wt, "--message-file", str(message), statuses=("idle",),
                unsettled=99, hint="check the core log in the state directory")
@@ -169,13 +171,23 @@ out, log = run("BLOCK", "already-running", *wt, running=[dict(address="t3", stat
 assert "already running" in out and "t3" in out and [c[0] for c in log] == ["ls"], log
 
 out, log = run("BLOCK", "blocked", *wt, "--message-file", str(message), statuses=(None, "blocked"))
-assert "t5 is blocked" in out and "send" not in [c[0] for c in log], log
+assert "t5 is blocked" in out and [c[0] for c in log] == ["ls", "run", "get", "wait", "get"], log
 
 out, log = run("BLOCK", "exited", *wt, statuses=(None,), term="exited")
 assert "no longer running" in out, out
 
-out, log = run("BLOCK", "not-ready", *wt, "--timeout", "0", statuses=(None,))
-assert "not ready" in out, out
+for status in (None, "missing", [], {}, {"state": None}):
+    out, log = run("BLOCK", f"not-ready {status!r}", *wt, "--timeout", "0", statuses=(status,))
+    assert [c[0] for c in log] == ["ls", "run", "get"], log
+    assert "not ready after 0s" in out and "state=live status.state=None turn=1" in out, out
+    assert "possible trust or permission dialog" in out and "Codex" in out and "blocked" in out, out
+    assert "read the terminal" in out and "to the user" in out, out
+
+out, log = run("BLOCK", "working", *wt, "--timeout", "1", statuses=(None, "working"))
+kinds = [c[0] for c in log]
+assert kinds.count("wait") > 0 and kinds.count("get") == kinds.count("wait") + 1, log
+assert f"state=live status.state=working turn={kinds.count('get')}" in out, out
+assert "read the terminal" in out and "dialog" not in out, out
 
 out, log = run("BLOCK", "not-started", *wt, "--message-file", str(message),
                send=dict(started=False, status="idle", turn=0))

@@ -35,7 +35,7 @@
 corral-orchestrator --worktrees /path/to/worktrees/my-project --message-file <批准的需求文件>
 ```
 
-它用固定参数在 Herdr 中启动 Codex（`--no-daemon`，可写 worktree 根与 `.git`，Lead 退出后继续运行），等它就绪后发去需求文件的路径，输出 `PASS orchestrator <地址>`。本项目已有它启动的 Orchestrator 在运行、遇到信任或权限对话框、或需求未送达时，输出 BLOCK 且不自动重发，由 Lead 读终端后交你处理；需求未送达的，解除阻碍后只补发一次。也可以自己先开好 Orchestrator（在项目根目录运行 `codex --no-daemon --add-dir <worktree 根> --add-dir "$PWD/.git"`），把它的终端地址（`hc ls --table`）告诉 Lead；这样启动的不会被查重识别。
+它用固定参数在 Herdr 中启动 Codex（`--no-daemon`，可写 worktree 根与 `.git`，Lead 退出后继续运行），等它就绪后发去需求文件的路径，输出 `PASS orchestrator <地址>`。重复启动、等待就绪超时、状态为 blocked/error 或需求未送达时，输出 BLOCK，不自动重发。超时会显示最后观测到的 `state`、`status.state` 和 `turn`。状态缺失时可能仍在初始化，也可能有对话框（Codex 信任框不报 blocked）。Lead 先读终端，把信任或权限对话框交你处理。确认需求未送达且阻碍已解除后，只补发一次。也可以自己先开好 Orchestrator（在项目根目录运行 `codex --no-daemon --add-dir <worktree 根> --add-dir "$PWD/.git"`），把它的终端地址（`hc ls --table`）告诉 Lead；这样启动的不会被查重识别。
 
 ## 角色概览
 
