@@ -48,6 +48,30 @@ corral-orchestrator --worktrees /path/to/worktrees/my-project --message-file <�
 
 详见 [`workflow.md`](workflow.md)。
 
+## Agent 权限与沙箱
+
+各角色可以用不同厂商的 agent，所需权限由角色决定，与厂商无关。
+
+- **Lead**：连接 `hc`（启动、读取、发送终端）；写仓外 `<worktrees>/<repo>/` 下的 `_runs/` 与 `_notes/`；批末运行 `corral-archive-sessions`（会启动 `codex app-server`，写 Codex 的 home 目录）；在主 checkout 提交纯文档改动；经授权推送（需联网）。沙箱拒绝其中某项时，仅就该条命令请用户批准提权，不为此放宽 Orchestrator 或 worker 的沙箱；信任与权限对话框一律交用户确认。
+- **Orchestrator**：连接 `hc`，写 worktree 根与项目 `.git`（`corral-orchestrator` 已按 Codex 传 `--add-dir`）；不需要推送与会话归档。
+- **Worker**：只写自己的 worktree、提交所需的 git 目录（见“维护与排障”）和报告写根；不需要 `hc`，派发方用 `hc wait` 收结果。macOS 上 Codex 沙箱内无法启动 Playwright 的 Chromium（与是否联网无关），浏览器测试需就该条命令请用户批准提权。
+
+按厂商启动 Lead（实测：hc 0.1.23、Codex 0.179.0、Claude Code 2.1.352、Antigravity CLI 1.6.1）：
+
+- **Claude Code**：不开 sandbox，靠权限确认；或选 sandbox 的 regular permissions，沙箱外执行逐条确认。不要选 auto-allow，它会自动放行沙箱内全部命令。
+- **Codex**：workspace-write 加 on-request 审批，`--add-dir <worktree 根>`；开启网络访问后可用 `hc`，归档和推送等逐条批准提权。
+- **Antigravity（agy）**：默认就在沙箱中，加 `--add-dir <worktree 根>` 后可写 run 目录，但不能执行 `hc`、不能联网、不能写 Codex home；这三项每次都要请求 BypassSandbox 批准，作 Lead 时确认会很频繁，暂不推荐。
+
+已知风险：
+
+- **worker 的沙箱不是安全边界，只适合用于可信项目。** Codex workspace-write 沙箱只限制写入，不限制读取。开启网络访问后（装依赖通常需要），worker：
+  - 能连到 `hc` 的 socket，从而在沙箱外启动进程，或向其他终端输入内容；
+  - 能读到用户目录下的凭证与配置（如 Codex、Claude Code、gh 的配置文件和项目 `.env`），在 macOS 上还能从钥匙串取出 gh 保存的 GitHub 令牌；
+  - 能把读到的内容发出去，或用拿到的令牌推送。Codex 自带的网页搜索不受沙箱网络设置限制。
+
+  corral 的护栏（ref-guard、固定 SHA 验收、`corral-ff` 只快进）与审查只约束正常流程，不能阻止被注入的 worker。处理陌生仓库、来路不明的依赖或外部网页、issue 内容前，至少换用权限更小的 GitHub 令牌；需要更强隔离时，让 worker 关闭网络（依赖由派发方预装，需要本机端口的验证改走提权），或在容器、虚拟机中运行。只开启 Codex 的网络代理能挡住 `hc`，但挡不住令牌与外传。
+- **`hc` 不把 Codex 的目录信任对话框识别为 blocked**，向它发送消息会按下回车、自动确认信任。因此接入项目时必须先在主 checkout 由用户手动确认各 agent 的目录信任（[INSTALL](INSTALL.md) 第 5 步）；之后 linked worktree 会继承主仓信任，不再弹框。
+
 ## 命令一览
 
 | 命令 | 需接入 | 用途 |

@@ -48,6 +48,30 @@ It starts Codex in Herdr with fixed flags (`--no-daemon`, write access to the wo
 
 See [`workflow.md`](workflow.md) for details.
 
+## Agent Permissions & Sandboxing
+
+Each role can run an agent from any vendor. The permissions a role needs depend on the role, not the vendor.
+
+- **Lead**: talks to `hc` (start, read, and send to terminals); writes `_runs/` and `_notes/` under the external `<worktrees>/<repo>/`; runs `corral-archive-sessions` at batch end (it starts `codex app-server` and writes the Codex home directory); commits documentation-only changes in the main checkout; pushes when authorized (needs network). When the sandbox denies one of these, ask the user to approve escalation for that one command instead of widening the Orchestrator or worker sandbox. Trust and permission dialogs always go to the user.
+- **Orchestrator**: talks to `hc` and writes the worktree root and the project `.git` (`corral-orchestrator` passes the Codex `--add-dir` flags); needs neither push nor session archiving.
+- **Worker**: writes only its own worktree, the git directories needed to commit (see Maintenance & Troubleshooting), and its report root; does not need `hc`, since the dispatcher collects results with `hc wait`. On macOS, Playwright's Chromium cannot start inside the Codex sandbox (with or without network), so browser tests need per-command escalation approved by the user.
+
+Starting a Lead by vendor (observed with hc 0.1.23, Codex 0.179.0, Claude Code 2.1.352, Antigravity CLI 1.6.1):
+
+- **Claude Code**: run without sandbox and rely on permission prompts, or choose sandbox with regular permissions so commands outside the sandbox are confirmed one by one. Do not choose auto-allow: it approves every command inside the sandbox.
+- **Codex**: workspace-write with on-request approval and `--add-dir <worktree root>`; `hc` works once network access is on; approve escalation per command for archiving, pushing, and similar steps.
+- **Antigravity (agy)**: sandboxed by default. With `--add-dir <worktree root>` it can write the run directory, but it cannot run `hc`, reach the network, or write the Codex home. Each of these needs a BypassSandbox approval every time, which makes it a prompt-heavy Lead; not recommended for now.
+
+Known risks:
+
+- **The worker sandbox is not a security boundary; use it only on trusted projects.** Codex's workspace-write sandbox restricts writes, not reads. With network access on (usually needed to install dependencies), a worker can:
+  - reach the `hc` socket, and through it start processes outside the sandbox or type into other terminals;
+  - read credentials and configuration under the user's home (such as Codex, Claude Code, and gh config files, and project `.env` files), and on macOS fetch the GitHub token gh keeps in the Keychain;
+  - send what it read over the network, or push with the token it obtained. Codex's built-in web search is not governed by the sandbox network setting.
+
+  corral's guardrails (ref-guard, pinned-SHA acceptance, fast-forward-only `corral-ff`) and reviews constrain the normal flow; they cannot stop a prompt-injected worker. Before working with unfamiliar repositories, untrusted dependencies, or external web pages and issue content, at least switch to a narrower GitHub token. For stronger isolation, turn worker network off (the dispatcher preinstalls dependencies, and checks that need local ports move to escalated commands), or run workers in a container or VM. Turning on only Codex's network proxy blocks `hc`, but not the token or data leaving the machine.
+- **`hc` does not report Codex's directory-trust dialog as blocked**, so sending a message to it presses Enter and accepts trust. When onboarding a project, the user must first confirm directory trust for each agent in the main checkout ([INSTALL](INSTALL.md) step 5). Linked worktrees then inherit that trust and do not ask again.
+
 ## CLI Reference
 
 | Command | Opt-in | Purpose |
