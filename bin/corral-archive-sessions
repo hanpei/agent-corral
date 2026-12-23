@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
 """Archive the Codex sessions a batch started in launch directories that are now deleted.
 
-Lists only; pass --apply to archive. Archived sessions come back with `codex unarchive <id>`.
+Lists only; pass --apply to archive and append recovery commands to the run's existing STATE.md.
+Archived sessions come back with `codex unarchive <id>`.
 """
 import argparse
 import json
+import os
 import queue
 import shutil
+import stat
 import subprocess
 import sys
 import threading
+from datetime import datetime, timezone
 from pathlib import Path
 
 # thread/list returns only interactive sessions unless every source kind is named.
@@ -94,6 +98,35 @@ class AppServer:
             self.proc.terminate()
 
 
+def archive_sessions(state, threads, tasks):
+    # Open once without creating or following a link. A FIFO must not stall validation.
+    fd = os.open(state, os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        mode = os.fstat(fd).st_mode
+        if not stat.S_ISREG(mode) or not mode & 0o222:
+            raise ValueError(f"expected a writable regular file: {state}")
+        for index, thread in enumerate(threads):
+            session, cwd = thread["id"], thread["cwd"]
+            restore = f"codex unarchive {session}"
+            header = ""
+            if index == 0:
+                now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                header = f"\n\n## Archived Codex sessions ({now})\n"
+            row = f"- {session} tasks={','.join(tasks[cwd])} cwd={cwd} restore: {restore}\n"
+            entry = (header + row).encode()
+            subprocess.run(["codex", "archive", session], check=True, stdout=subprocess.DEVNULL)
+            try:
+                if os.write(fd, entry) != len(entry):
+                    raise OSError("short write")
+                os.fsync(fd)
+            except OSError as error:
+                raise ValueError(f"archived {session} but failed to record in {state}: {error}; "
+                                 f"restore: {restore}") from error
+            print(f"archived {session} {cwd}")
+    finally:
+        os.close(fd)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--run-dir", required=True)
@@ -103,13 +136,14 @@ def main():
     if not any(f.is_file() and b"agent-corral: enabled" in f.read_bytes().split(b"\n")
                for f in (repo / "docs/agents" / n for n in ("workflow-profile.md", "orchestration.md"))):
         raise ValueError("agent-corral not enabled in this project")
-    records = sorted((Path(a.run_dir).resolve() / "tasks").glob("*.json"))
+    run = Path(a.run_dir).resolve()
+    records = sorted((run / "tasks").glob("*.json"))
     if not records:
         raise ValueError(f"no task records in {a.run_dir}")
     registered = {str(Path(line[9:]).resolve()) for line in git("worktree", "list", "--porcelain").splitlines()
                   if line.startswith("worktree ")}
 
-    gone = set()
+    gone = {}
     for meta in records:
         task = json.loads(meta.read_text())
         if task["repo"] != str(repo):
@@ -118,7 +152,8 @@ def main():
         if not cwd:
             print(f"skip {meta.name}: launch directory not recorded")
         elif not Path(cwd).exists() and cwd not in registered:
-            gone.add(cwd)  # A deleted directory cannot host a session still in use.
+            label = f"{task['task']}-{task['attempt']}" if "task" in task and "attempt" in task else meta.stem
+            gone.setdefault(cwd, []).append(label)
     if not gone:
         print("PASS archive-sessions: no deleted launch directories")
         return
@@ -143,13 +178,13 @@ def main():
     finally:
         server.close()
 
-    for thread in threads:
-        if a.apply:
-            subprocess.run(["codex", "archive", thread["id"]], check=True, stdout=subprocess.DEVNULL)
-        print(f"{'archived' if a.apply else 'would archive'} {thread['id']} {thread['cwd']}")
     if a.apply:
+        if threads:
+            archive_sessions(run / "STATE.md", threads, gone)
         print(f"PASS archive-sessions: archived {len(threads)} Codex session(s)")
     else:
+        for thread in threads:
+            print(f"would archive {thread['id']} {thread['cwd']}")
         print(f"PASS archive-sessions preview: {len(threads)} Codex session(s) in {len(gone)} deleted "
               "director(ies); rerun with --apply")
 

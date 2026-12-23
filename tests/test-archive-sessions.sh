@@ -5,6 +5,7 @@ project=$(cd "$(dirname "$0")/.." && pwd -P)
 exec python3 - "$project" <<'PY'
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -71,7 +72,7 @@ if sys.argv[1:] == ["app-server"]:
 elif sys.argv[1] == "archive":
     state["calls"].append("archive " + sys.argv[2])
     thread = next(t for t in state["threads"] if t["id"] == sys.argv[2])
-    if state.get("archive_fail"):
+    if state.get("archive_fail") == thread["id"]:
         path.write_text(json.dumps(state))
         sys.exit("no such session")
     thread["archived"] = True
@@ -128,9 +129,12 @@ elsewhere = root / "worktrees/unrecorded"  # deleted, but not this batch's
 run = root / "worktrees/_runs/batch"
 write_records(run,
               dict(repo=str(repo), worktree=str(done), cwd=str(done)),
-              dict(repo=str(repo), worktree=None, cwd=str(done)),   # reviewer in A's worktree
+              dict(repo=str(repo), task="review", attempt=2, worktree=None, cwd=str(done)),
               dict(repo=str(repo), worktree=str(kept), cwd=str(kept)),
               dict(repo=str(repo), worktree=None))                  # older record without cwd
+log = run / "STATE.md"
+original = "批次记录\r\nno final newline".encode()
+log.write_bytes(original)
 threads = [dict(id="impl", cwd=str(done), archived=False),
            dict(id="review", cwd=str(done), archived=False),
            dict(id="old", cwd=str(done), archived=True),
@@ -184,10 +188,43 @@ out = command(repo, archive, "--run-dir", run, contains="preview: 2 Codex sessio
 assert "would archive impl" in out and "would archive review" in out and "skip t3-1.json" in out
 assert "live" not in out and "foreign" not in out and archived() == ["old"]
 assert state()["calls"][:2] == ["initialize", "initialized"]
+assert log.read_bytes() == original
+
+# Refuse unsafe destinations before any archive call, even a writable FIFO.
+def blocked_state():
+    command(repo, archive, "--run-dir", run, "--apply", ok=False, contains="STATE.md")
+    assert archived() == ["old"] and not any(c.startswith("archive ") for c in state()["calls"])
+
+saved = log.rename(run / "saved")
+blocked_state()
+assert not log.exists()
+log.symlink_to(saved)
+blocked_state()
+assert saved.read_bytes() == original
+log.unlink()
+os.mkfifo(log)
+reader = os.open(log, os.O_RDONLY | os.O_NONBLOCK)
+try:
+    blocked_state()
+finally:
+    os.close(reader)
+log.unlink()
+saved.rename(log)
+log.chmod(0o444)
+blocked_state()
+log.chmod(0o644)
 
 command(repo, archive, "--run-dir", run, "--apply", contains="archived 2 Codex session(s)")
 assert archived() == ["impl", "old", "review"]
+recorded = log.read_bytes()
+assert recorded.startswith(original)
+header, *rows = recorded[len(original):].decode().strip().splitlines()
+assert re.fullmatch(r"## Archived Codex sessions \(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\)", header)
+assert rows == [f"- {session} tasks=t0-1,review-2 cwd={done} restore: codex unarchive {session}"
+                for session in ("impl", "review")]
 command(repo, archive, "--run-dir", run, "--apply", contains="archived 0 Codex session(s)")
+assert log.read_bytes() == recorded
+assert [c for c in state()["calls"] if c.startswith("archive ")] == ["archive impl", "archive review"]
 
 # Anything unexpected from codex blocks instead of guessing.
 for thread in threads:  # restore the initial sessions
@@ -197,9 +234,38 @@ command(repo, archive, "--run-dir", run, "--apply", ok=False, contains="outside 
 assert archived() == ["old"]
 set_state(stray=False, list_error=True)
 command(repo, archive, "--run-dir", run, "--apply", ok=False, contains="list failed")
-set_state(list_error=False, archive_fail=True)
+set_state(list_error=False, archive_fail="impl")
 command(repo, archive, "--run-dir", run, "--apply", ok=False, contains="BLOCK archive-sessions")
 assert archived() == ["old"]
+assert log.read_bytes() == recorded  # No heading before the first success.
+
+set_state(archive_fail="review")
+command(repo, archive, "--run-dir", run, "--apply", ok=False, contains="BLOCK archive-sessions")
+assert archived() == ["impl", "old"]
+partial = log.read_bytes()
+assert partial.startswith(recorded)
+assert partial[len(recorded):].decode().strip().splitlines()[1:] == rows[:1]
+
+# Fail the first STATE.md append or allow only a short write.
+fail_write = """
+import os, runpy, sys
+_, fault, log, *sys.argv = sys.argv
+write = os.write
+def inject(fd, data):
+    if os.path.samefile(fd, log):
+        if fault == "error":
+            raise OSError("mock disk full")
+        data = data[:1]
+    return write(fd, data)
+os.write = inject
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+for fault in ("error", "short"):
+    set_state(threads=threads, calls=[], archive_fail=None)
+    error = command(repo, sys.executable, "-c", fail_write, fault, log, archive, "--run-dir", run, "--apply",
+                    ok=False, contains="BLOCK archive-sessions").stderr
+    assert "STATE.md" in error and "codex unarchive impl" in error, error
+    assert archived() == ["impl", "old"] and "archive review" not in state()["calls"]
 
 # Without codex, or with no deleted directory, there is nothing to do.
 bare = root / "bare-bin"
