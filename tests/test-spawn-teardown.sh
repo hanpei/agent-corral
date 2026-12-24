@@ -195,6 +195,17 @@ term = state()["terms"][a["terminal"]]
 assert term["cwd"] == str(wt)
 assert term["labels"] == {"corral." + k: str(a[k]) for k in ("repo", "batch", "task", "attempt")}
 assert str(contract) in actions()[-1][-1] and base in actions()[-1][-1] and str(run) in actions()[-1][-1]
+run_args = actions()[-1]
+assert run_args[run_args.index("--name") + 1] == "batch-a-1", run_args
+# Names follow hc's rule (1-32 of a-z 0-9 - _) and keep the attempt suffix when cut.
+import importlib.machinery, importlib.util
+loader = importlib.machinery.SourceFileLoader("corral_spawn", str(project / "bin/corral-spawn"))
+module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(module)
+name = module.terminal_name
+assert name("Alpha.Beta-T12", "-3") == "alpha-beta-t12-3"
+long = name("x" * 40 + "-Task", "-12")
+assert len(long) == 32 and long.endswith("-12") and long.startswith("x"), long
 before = actions()
 spawn("A", ok=False, contains="already recorded")
 teardown("A", cwd=other, ok=False, contains="does not belong")

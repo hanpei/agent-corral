@@ -5,6 +5,7 @@ import fcntl
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 import time
@@ -13,6 +14,12 @@ from pathlib import Path
 
 def git(*args):
     return subprocess.check_output(["git", *args], text=True).strip()
+
+
+def terminal_name(stem, suffix=""):
+    # hc names are unique among live terminals: 1-32 of a-z 0-9 - _
+    stem = re.sub("[^a-z0-9_-]+", "-", stem.lower()).strip("-")
+    return stem[:32 - len(suffix)].rstrip("-") + suffix
 
 
 def not_typed(result):
@@ -85,8 +92,9 @@ def main():
             found = " ".join(t["address"] for t in running)
             raise ValueError(f"an Orchestrator is already running for this project: {found}")
         worktrees.mkdir(parents=True, exist_ok=True)
-        info = hc("run", "--bg", "--json", "--cwd", str(repo), "--parent", a.parent, "--outlive-parent",
-                  "--no-notify", *label_args, "codex", "--no-daemon",
+        name = terminal_name(f"orchestrator-{repo.name}")
+        info = hc("run", "--bg", "--json", "--name", name, "--cwd", str(repo), "--parent", a.parent,
+                  "--outlive-parent", "--no-notify", *label_args, "codex", "--no-daemon",
                   "--add-dir", str(worktrees), "--add-dir", str(common))
     address = info.get("address")
     if not isinstance(address, str) or not address:

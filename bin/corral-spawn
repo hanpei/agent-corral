@@ -15,6 +15,12 @@ def git(*args):
     return subprocess.check_output(["git", *args], text=True).strip()
 
 
+def terminal_name(stem, suffix=""):
+    # hc names are unique among live terminals: 1-32 of a-z 0-9 - _
+    stem = re.sub("[^a-z0-9_-]+", "-", stem.lower()).strip("-")
+    return stem[:32 - len(suffix)].rstrip("-") + suffix
+
+
 def parse_launch_config(argv):
     tokens = list(argv)
     if len(tokens) >= 3 and Path(tokens[0]).name in ("sh", "bash", "zsh") and tokens[1] == "-c":
@@ -215,7 +221,8 @@ def main():
     labels = [arg for k in ("repo", "batch", "task", "attempt") for arg in ("--label", f"corral.{k}={task[k]}")]
     task.update(message=message, launch_status="launching")
     write_json(meta, task)
-    launch = subprocess.run(["hc", "run", "--bg", "--json", "--cwd", str(cwd), "--parent", a.parent,
+    name = terminal_name(f"{task['batch']}-{task['task']}", f"-{task['attempt']}")
+    launch = subprocess.run(["hc", "run", "--bg", "--json", "--name", name, "--cwd", str(cwd), "--parent", a.parent,
                              "--outlive-parent", "--no-notify", *labels, a.template, message],
                             capture_output=True, text=True)
     if launch.stderr:

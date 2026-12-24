@@ -103,7 +103,8 @@ out, log = run("PASS", "ready", *wt, "--message-file", str(message))
 assert "PASS orchestrator t5" in out
 run_call = next(c for c in log if c[0] == "run")
 labels = ["--label", "corral.role=orchestrator", "--label", f"corral.repo={repo}"]
-assert run_call == ["run", "--bg", "--json", "--cwd", str(repo), "--parent", "t9", "--outlive-parent",
+name = ["--name", "orchestrator-project-with-spaces"]  # 32 characters, hc's limit
+assert run_call == ["run", "--bg", "--json", *name, "--cwd", str(repo), "--parent", "t9", "--outlive-parent",
                     "--no-notify", *labels, "codex", "--no-daemon",
                     "--add-dir", str(worktrees), "--add-dir", str(repo / ".git")], run_call
 assert log[0] == ["ls", "--json", *labels], log[0]

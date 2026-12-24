@@ -35,7 +35,7 @@
 corral-orchestrator --worktrees /path/to/worktrees/my-project --message-file <批准的需求文件>
 ```
 
-它用固定参数在 Herdr 中启动 Codex（`--no-daemon`，可写 worktree 根与 `.git`，Lead 退出后继续运行），等它就绪后发去需求文件的路径，输出 `PASS orchestrator <地址>`。重复启动、等待就绪超时、状态为 blocked/error 或需求未送达时，输出 BLOCK，不自动重发。超时会显示最后观测到的 `state`、`status.state` 和 `turn`。状态缺失时可能仍在初始化，也可能有对话框（Codex 信任框不报 blocked）。Lead 先读终端，把信任或权限对话框交你处理。确认需求未送达且阻碍已解除后，只补发一次。也可以自己先开好 Orchestrator（在项目根目录运行 `codex --no-daemon --add-dir <worktree 根> --add-dir "$PWD/.git"`），把它的终端地址（`hc ls --table`）告诉 Lead；这样启动的不会被查重识别。
+它用固定参数在 Herdr 中启动 Codex（终端名 `orchestrator-<项目目录名>`，`--no-daemon`，可写 worktree 根与 `.git`，Lead 退出后继续运行），等它就绪后发去需求文件的路径，输出 `PASS orchestrator <地址>`。重复启动、等待就绪超时、状态为 blocked/error 或需求未送达时，输出 BLOCK，不自动重发。超时会显示最后观测到的 `state`、`status.state` 和 `turn`。状态缺失时可能仍在初始化，也可能有对话框（Codex 信任框不报 blocked）。Lead 先读终端，把信任或权限对话框交你处理。确认需求未送达且阻碍已解除后，只补发一次。也可以自己先开好 Orchestrator（在项目根目录运行 `codex --no-daemon --add-dir <worktree 根> --add-dir "$PWD/.git"`），把它的终端地址（`hc ls --table`）告诉 Lead；这样启动的不会被查重识别。
 
 ## 角色概览
 
@@ -93,7 +93,7 @@ corral-orchestrator --worktrees /path/to/worktrees/my-project --message-file <�
 | --- | :---: | --- |
 | `corral-ref-guard` | 是 | 安装/卸载保护 `main` 与 `integration/*` 的 hook。 |
 | `corral-orchestrator` | 是 | 在主 checkout 用固定参数启动本项目的 Orchestrator，查重、等就绪，可选发送需求文件路径并核实送达。 |
-| `corral-spawn` | 是 | 校验合同与 base SHA，建 worktree，原子记 JSON 并经 `hc` 派发与核验 worker（`--no-worktree` 仅限 reviewer/verifier）；`--resend` 为首消息未送达的任务补发一次。 |
+| `corral-spawn` | 是 | 校验合同与 base SHA，建 worktree，原子记 JSON 并经 `hc` 派发与核验 worker（终端名 `<batch>-<task>-<attempt>`；`--no-worktree` 仅限 reviewer/verifier）；`--resend` 为首消息未送达的任务补发一次。 |
 | `corral-status` | 否 | 只读核对本批任务记录与 Git、`hc` 实况，逐项列出需要对账的差异。 |
 | `corral-verify` | 否 | 核对本仓 checkout 根目录的 HEAD 与候选完整 SHA，检查未完成的 Git 操作和工作区改动（允许 ignored 文件）。 |
 | `corral-scope` | 否 | 校验合同 `Allowed paths:`，核对 `base..candidate` 改动是否在允许路径内（删除与空 diff 给出 WARN），或用 `--disjoint` 核对并行票路径互不相交。 |
