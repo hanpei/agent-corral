@@ -22,7 +22,9 @@
 
 ## 开始一批任务
 
-在已接入的项目里开一个 agent 作 **Lead**，你只和它对话。把需求发给它：
+在已接入的项目里开一个 agent 作 **Lead**，你只和它对话。每次新开或重开会话，让 Lead 在项目主 checkout 运行 `corral-lead`。你也可以自行将稳定副本的 [`skills/corral-lead`](skills/corral-lead) 目录软链到所用 agent 的 skills 目录下，保留目录名 `corral-lead`，用该 skill 登记（Claude Code 中为 `/corral-lead`）。
+
+用下面的模板把需求发给 Lead。
 
 ```text
 用 Herdr 编排完成：<需求>。你是 Lead。
@@ -92,6 +94,7 @@ corral-orchestrator --worktrees /path/to/worktrees/my-project --message-file <�
 | 命令 | 需接入 | 用途 |
 | --- | :---: | --- |
 | `corral-ref-guard` | 是 | 安装/卸载保护 `main` 与 `integration/*` 的 hook。 |
+| `corral-lead` | 是 | 将当前 Herdr 终端登记为项目 Lead，通知运行中的 Orchestrator 改用新地址汇报。 |
 | `corral-orchestrator` | 是 | 在主 checkout 用固定参数启动本项目的 Orchestrator，查重、等就绪，可选发送需求文件路径并核实送达。 |
 | `corral-spawn` | 是 | 校验合同与 base SHA，建 worktree，原子记 JSON 并经 `hc` 派发与核验 worker（终端名 `<batch>-<task>-<attempt>`；`--no-worktree` 仅限 reviewer/verifier）；`--resend` 为首消息未送达的任务补发一次。 |
 | `corral-status` | 否 | 只读核对本批任务记录与 Git、`hc` 实况，逐项列出需要对账的差异。 |
@@ -102,7 +105,7 @@ corral-orchestrator --worktrees /path/to/worktrees/my-project --message-file <�
 | `corral-teardown` | 是 | 核对终端身份、`hc` 会话、干净工作区（无 ignored）且已合主分支后，回收单任务资源（禁用 `--force`/`-D`）。 |
 | `corral-archive-sessions` | 是 | 批末由 Lead 列出本批在已删除目录中启动的 Codex 会话，加 `--apply` 归档（可 `codex unarchive` 恢复）。 |
 
-`corral-orchestrator`、`corral-spawn`、`corral-teardown` 用 `--help` 查参数，其余用法见 [`workflow.md`](workflow.md)。
+`corral-lead`、`corral-orchestrator`、`corral-spawn`、`corral-teardown` 用 `--help` 查参数，其余用法见 [`workflow.md`](workflow.md)。
 
 ## 仓外工作目录
 

@@ -95,7 +95,7 @@ base=<full-sha>
   - 非必要 helper 被拒时直接放弃并记入报告；`pack-refs` 拒绝在主命令成功、保护 ref 未变且工作区符合预期时仅记录；`mise` 跟踪配置写拒绝在工具已成功装载时继续使用已验证工具链。
   - 必需操作、外部路径或需扩权的拒绝一律报 BLOCK 并附命令/输出，不重试、不绕沙箱。
 - **交接与长消息**：长消息写到 `messages/`，`hc send` 只发绝对路径并检查送达。除归档记录外，`STATE.md` 由人工维护，剩余约 25% 上下文时在安全 checkpoint 记录 refs、活跃任务/JSON、授权、待决/阻断与报告；新会话先运行 `corral-status --run-dir "$run"` 对账，防重复派发。
-- **Lead 重启**：不关 Lead 标签页，在原窗格退出 agent 后恢复会话（如 `claude --continue`），终端地址和挂在其下的终端不变。关闭标签页会换地址：Orchestrator 和 worker 因 `--outlive-parent` 继续运行，但不再显示在侧边栏；新 Lead 先通知 Orchestrator 改用新地址并更新 `STATE.md`，需要查看时用 `hc attach --observe <名称或地址>`。
+- **Lead 重启**：新开或重开 Lead 会话后，在项目主 checkout 运行 `corral-lead`（或使用 `corral-lead` skill）。Orchestrator 收到新地址后更新 `STATE.md`，向最近登记的 Lead 汇报。若 `hc send` 因 Lead 终端已结束而失败，记入 `STATE.md`，等待新 Lead 登记，不另找终端。
 
 ## 附录：小合同与 STATE.md 骨架
 

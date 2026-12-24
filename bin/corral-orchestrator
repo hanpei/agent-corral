@@ -94,7 +94,8 @@ def main():
         worktrees.mkdir(parents=True, exist_ok=True)
         name = terminal_name(f"orchestrator-{repo.name}")
         info = hc("run", "--bg", "--json", "--name", name, "--cwd", str(repo), "--parent", a.parent,
-                  "--outlive-parent", "--no-notify", *label_args, "codex", "--no-daemon",
+                  "--outlive-parent", "--no-notify", *label_args, "--label", f"corral.lead={a.parent}",
+                  "codex", "--no-daemon",
                   "--add-dir", str(worktrees), "--add-dir", str(common))
     address = info.get("address")
     if not isinstance(address, str) or not address:

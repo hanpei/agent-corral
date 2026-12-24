@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""Register this terminal as the project's Lead and point its running Orchestrator here."""
+import argparse
+import fcntl
+import json
+import math
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args], text=True).strip()
+
+
+def hc_error(result):
+    try:
+        data = json.loads(result.stderr or result.stdout)
+    except json.JSONDecodeError:
+        return {}
+    error = data.get("error") if isinstance(data, dict) else None
+    return error if isinstance(error, dict) else {}
+
+
+def hc(command, *args, missing_ok=False, result=None):
+    result = result or subprocess.run(["hc", command, "--json", *args], capture_output=True, text=True)
+    if result.returncode:
+        if missing_ok and result.returncode == 3 and hc_error(result).get("kind") == "not_found":
+            return None
+        raise ValueError(f"hc {command} {args[0]} exit={result.returncode}: {(result.stderr or result.stdout).strip()}")
+    try:
+        data = json.loads(result.stdout)
+    except json.JSONDecodeError as error:
+        raise ValueError(f"hc {command} returned invalid JSON: {error}") from error
+    if not isinstance(data, dict):
+        raise ValueError(f"hc {command} returned unexpected output")
+    return data
+
+
+def live(role, repo):
+    terms = hc("ls", "--label", f"corral.role={role}", "--label", f"corral.repo={repo}").get("terminals")
+    if not isinstance(terms, list) or not all(isinstance(t, dict) and isinstance(t.get("address"), str)
+                                              and t["address"] for t in terms):
+        raise ValueError("hc ls returned an invalid terminal list")
+    return [t["address"] for t in terms]
+
+
+def terminal(address):
+    detail = hc("get", address)
+    if detail.get("address") != address or detail.get("state") != "live":
+        raise ValueError(f"terminal {address} is not live")
+    labels = detail.get("labels", {})
+    if not isinstance(labels, dict) or not all(isinstance(v, str) for v in labels.values()):
+        raise ValueError(f"invalid labels for terminal {address}")
+    return detail.get("parent"), labels, detail.get("created_ms")
+
+
+def parent_live(parent):
+    if parent is None:
+        return False
+    if not isinstance(parent, str) or not parent:
+        raise ValueError(f"invalid parent address: {parent!r}")
+    detail = hc("get", parent, missing_ok=True)
+    if detail is None:
+        return False
+    if detail.get("address") != parent or detail.get("state") not in ("live", "finished"):
+        raise ValueError(f"cannot determine state of parent {parent}")
+    return detail["state"] == "live"
+
+
+def notify(orch, identity, message, timeout):
+    deadline = time.monotonic() + timeout
+    while True:
+        result = subprocess.run(["hc", "send", "--json", orch, message], capture_output=True, text=True)
+        if not result.returncode:
+            break
+        # Retry only an explicit refusal, and only while the same Orchestrator is still there.
+        error = hc_error(result)
+        hint = error.get("hint")
+        if not (error.get("kind") == "unavailable" and isinstance(hint, str)
+                and hint.split(";", 1)[0].strip() == "nothing was typed"):
+            break
+        time.sleep(min(1, max(0, deadline - time.monotonic())))
+        if time.monotonic() >= deadline:
+            break
+        if terminal(orch) != identity:
+            raise ValueError(f"Orchestrator {orch} changed before retry")
+        if time.monotonic() >= deadline:
+            break
+    sent = hc("send", orch, result=result)
+    if sent.get("started") is not True:
+        raise ValueError(f"message to Orchestrator {orch} not started: {sent}; read the terminal")
+
+
+def register(repo, address, timeout):
+    parent, labels, _ = terminal(address)
+    if parent_live(parent):
+        raise ValueError(f"terminal {address} was started by {parent}; the Lead is a terminal the user opened")
+    others = [t for t in live("lead", repo) if t != address]
+    if others:
+        raise ValueError(f"another Lead is running for this project: {' '.join(others)}; "
+                         "the user decides which one stays")
+    if labels.get("corral.role") != "lead" or labels.get("corral.repo") != str(repo):
+        hc("label", address, "corral.role=lead", f"corral.repo={repo}")
+
+    notes = []
+    space = labels.get("herdr.space")
+    for orch in live("orchestrator", repo):
+        identity = terminal(orch)
+        parent, labels, _ = identity
+        if labels.get("corral.role") != "orchestrator" or labels.get("corral.repo") != str(repo):
+            raise ValueError(f"terminal {orch} is no longer this project's Orchestrator")
+        show = space and "herdr.space" not in labels and not parent_live(parent)
+        lead = labels.get("corral.lead") or parent
+        if lead == address:
+            notes.append(f"orchestrator {orch} already reports here")
+        else:
+            message = (f"The Lead is now {address} (was {lead}). Send every report with hc send {address} "
+                       "and record the new Lead address in STATE.md.")
+            notify(orch, identity, message, timeout)
+            hc("label", orch, f"corral.lead={address}")
+            notes.append(f"orchestrator {orch} now reports here (was {lead})")
+        if show:
+            hc("label", orch, f"herdr.space={space}")
+            notes.append(f"orchestrator {orch} shown in its own tab: closing that tab ends it; "
+                         f"hide it with: herdr-app do terminal.park --terminal {orch}")
+    print(f"PASS lead {address}", *notes, sep="\n")
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--terminal", default=os.environ.get("HC_TERMINAL_ID"), help="default: $HC_TERMINAL_ID")
+    p.add_argument("--timeout", type=float, default=30, help="seconds to keep retrying a refused send")
+    a = p.parse_args()
+    if not a.terminal:
+        raise ValueError("no terminal: run inside a Herdr terminal or pass --terminal")
+    if not math.isfinite(a.timeout) or a.timeout < 0:
+        raise ValueError("--timeout must be a finite number of seconds, 0 or more")
+
+    repo = Path(git("rev-parse", "--show-toplevel")).resolve()
+    common = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir")).resolve()
+    if Path(git("rev-parse", "--absolute-git-dir")).resolve() != common:
+        raise ValueError("run from the project's main checkout, not a linked worktree")
+    if not any(f.is_file() and b"agent-corral: enabled" in f.read_bytes().split(b"\n")
+               for f in (repo / "docs/agents" / n for n in ("workflow-profile.md", "orchestration.md"))):
+        raise ValueError("agent-corral not enabled in this project")
+
+    # Serialize the duplicate check, registration and notification, including same-Lead retries.
+    with open(common / "corral-lead.lock", "a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError("another corral-lead is registering for this project") from None
+        register(repo, a.terminal, a.timeout)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        print(f"BLOCK lead: {error}", file=sys.stderr)
+        sys.exit(1)

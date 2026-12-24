@@ -199,6 +199,7 @@ run_args = actions()[-1]
 assert run_args[run_args.index("--name") + 1] == "batch-a-1", run_args
 # Names follow hc's rule (1-32 of a-z 0-9 - _) and keep the attempt suffix when cut.
 import importlib.machinery, importlib.util
+sys.dont_write_bytecode = True
 loader = importlib.machinery.SourceFileLoader("corral_spawn", str(project / "bin/corral-spawn"))
 module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
 loader.exec_module(module)

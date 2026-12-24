@@ -22,7 +22,9 @@ To install manually, follow the same `INSTALL.md`.
 
 ## Start a Batch
 
-Open one agent in an opted-in project as the **Lead**; you only talk to it. Send it your request:
+Open one agent in an opted-in project as the **Lead**. You only talk to the Lead. Each time you start or reopen a Lead session, have it run `corral-lead` from the project's main checkout. To register via a skill instead, symlink the stable copy's [`skills/corral-lead`](skills/corral-lead) directory into your agent's skills directory under the name `corral-lead` (invoke it as `/corral-lead` in Claude Code).
+
+Use this template to send your request to the Lead.
 
 ```text
 Use Herdr orchestration to do this: <request>. You are the Lead.
@@ -92,6 +94,7 @@ Known risks:
 | Command | Opt-in | Purpose |
 | --- | :---: | --- |
 | `corral-ref-guard` | Yes | Install/uninstall the hook protecting `main` and `integration/*`. |
+| `corral-lead` | Yes | Register the current Herdr terminal as the project's Lead and tell the running Orchestrator where to send reports. |
 | `corral-orchestrator` | Yes | From the main checkout, start this project's Orchestrator with fixed flags, refuse duplicates, wait until ready, and optionally send it the approved-work file path and verify delivery. |
 | `corral-spawn` | Yes | Validate contract & base SHA, create worktree, atomically write JSON, and launch/verify a worker via `hc` (terminal name `<batch>-<task>-<attempt>`; `--no-worktree` is for reviewers/verifiers only); `--resend` resends an undelivered first message once. |
 | `corral-status` | No | Compare batch records with Git and `hc` without changing resources. List each discrepancy to reconcile. |
@@ -102,7 +105,7 @@ Known risks:
 | `corral-teardown` | Yes | Verify terminal identity, `hc` session, clean worktree (no ignored files), and merge into main before removing one task's resources (never `--force`/`-D`). |
 | `corral-archive-sessions` | Yes | At batch end, the Lead lists the Codex sessions the batch started in now-deleted directories; `--apply` archives them (`codex unarchive` restores). |
 
-Run `--help` on `corral-orchestrator`, `corral-spawn` and `corral-teardown` for flags; see [`workflow.md`](workflow.md) for other usage.
+Run `--help` on `corral-lead`, `corral-orchestrator`, `corral-spawn` and `corral-teardown` for flags. See [`workflow.md`](workflow.md) for other usage.
 
 ## External Workspace
 
