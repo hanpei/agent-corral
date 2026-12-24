@@ -60,7 +60,7 @@ def frontmatter(data):
             match = re.fullmatch(r"([\w-]+):[ \t]*(.*?)[ \t]*", line.rstrip("\r\n"))
             if not match or match[1] in fields or not match[2]:
                 break
-            fields[match[1]] = (i, match[2])
+            fields[match[1]] = (i, match[2], match.start(2))
     raise ValueError("invalid or unsupported template frontmatter")
 
 
@@ -71,7 +71,7 @@ EFFORT = "model_reasoning_effort"
 CLAUDE = {name: ["low", "medium", "high", "xhigh", "max"] for name in ("opus", "sonnet")}
 
 
-def tokenize(command):
+def tokenize(command, *, preview=False):
     tokens = []
     pos = 0
     if any(c in command for c in "\r\n\0"):
@@ -82,6 +82,8 @@ def tokenize(command):
             continue
         word = WORD.match(command, pos)
         if not word or (word.end() < len(command) and command[word.end()] not in " \t"):
+            if preview:
+                break  # Never scan across shell syntax into another command.
             raise ValueError("unsupported shell syntax")
         tokens.append((word[0], pos))
         pos = word.end()
@@ -107,8 +109,18 @@ def provider(program):
     return wrappers[name]
 
 
+def invocation(tokens):
+    env = False
+    for i, (program, start) in enumerate(tokens):
+        if not env and program == "env":
+            env = True
+        elif not re.match(r"[a-zA-Z_]\w*=", program):
+            return provider(program), start + len(program), tokens[i + 1:]
+    raise ValueError("missing program or argument")
+
+
 def parse(command):
-    tokens = tokenize(command)
+    vendor, insert, tokens = invocation(tokenize(command))
     i = 0
 
     def take():
@@ -119,28 +131,23 @@ def parse(command):
         i += 1
         return word, start
 
-    program, start = take()
-    env = False
-    while True:
-        if not env and program == "env":
-            env = True
-        elif not re.match(r"[a-zA-Z_]\w*=", program):
-            break
-        program, start = take()
-    vendor = provider(program)
-    insert = start + len(program)
     values, spans, permissions = {}, {}, []
     flags = {"--model": "model"}
     if vendor == "codex":
         flags.update({"-m": "model", "-s": "sandbox", "--sandbox": "sandbox",
                       "-a": "approval", "--ask-for-approval": "approval"})
     else:
-        flags.update({"--effort": "effort", "--permission-mode": "permission"})
+        flags.update({"--effort": "effort", "--permission-mode": "permission", "--tools": "tools"})
 
     while i < len(tokens):
         word, start = take()
         flag, equals, value = word.partition("=")
         if vendor == "codex" and word == "--no-daemon":
+            continue
+        if vendor == "codex" and word == "--search":
+            if "search" in values:
+                raise ValueError("repeated --search")
+            values["search"] = True
             continue
         if vendor == "claude" and flag in ("--allowedTools", "--disallowedTools", "--allowed-tools",
                                            "--disallowed-tools"):
@@ -179,13 +186,55 @@ def parse(command):
         quotes = "'" if key in ("model", "effort") else "'\""
         if len(value) >= 2 and value[0] in quotes and value[-1] == value[0]:
             value, start = value[1:-1], start + 1
-        if not re.fullmatch(VALUE, value) or value.startswith("-") or key in values:
+        pattern = r"""[^'"\s][^'"]*""" if key == "tools" else VALUE
+        if not re.fullmatch(pattern, value) or value.startswith("-") or key in values:
             raise ValueError(f"invalid or repeated {key}")
         values[key] = value
         spans[key] = (start, start + len(value))
         if key not in ("model", "effort"):
             permissions.append(f"{key}={value}")
     return vendor, insert, values, spans, permissions
+
+
+def preview(command):
+    """Best-effort display only. Never return edit positions."""
+    vendor, _, tokens = invocation(tokenize(command, preview=True))
+    values = {}
+    for i, (word, _) in enumerate(tokens):
+        if word == "--":
+            break
+        following = tokens[i + 1][0] if i + 1 < len(tokens) else ""
+        flag, equals, value = word.partition("=")
+        if flag in ("-m", "--model", "--effort"):
+            key = "effort" if flag == "--effort" else "model"
+            if not equals:
+                value = following
+        elif word.startswith("-c"):
+            prefix = 3 if word.startswith("-c=") else 2
+            config = following if word == "-c" else word[prefix:]
+            name, _, value = config.strip("'\"").partition("=")
+            if name not in ("model", EFFORT):
+                continue
+            key = "model" if name == "model" else "effort"
+        else:
+            continue
+        value = value.strip("'\"")
+        if re.fullmatch(VALUE, value) and not value.startswith("-"):
+            values.setdefault(key, value)
+    return vendor + "?", values
+
+
+def display_fields(command):
+    try:
+        vendor, _, values, _, permissions = parse(command)
+    except ValueError as error:
+        try:
+            vendor, values = preview(command)
+        except ValueError:
+            return "unknown", command
+        permissions = [f"unparsed: {error}"]
+    return (vendor, values.get("model", "default"), values.get("effort", "default"),
+            " ".join(permissions) or "default")
 
 
 def local_command(path):
@@ -212,13 +261,7 @@ def listing(directory, offline):
         if entry.get("error") is not None or not isinstance(command, str):
             print(name, "error", entry.get("error") or "missing command", sep="\t")
             continue
-        try:
-            vendor, _, values, _, permissions = parse(command)
-        except ValueError:
-            print(name, "unknown", command, sep="\t")
-        else:
-            print(name, vendor, values.get("model", "default"), values.get("effort", "default"),
-                  " ".join(permissions) or "default", sep="\t")
+        print(name, *display_fields(command), sep="\t")
         if not offline:
             try:
                 local = local_command(template_path(directory, name))
@@ -291,11 +334,19 @@ def catalog(vendor):
     return models
 
 
-def choose(title, options):
+def template_label(path):
+    try:
+        parse(local_command(path))
+    except (ValueError, OSError) as error:
+        return f"{path.stem} (read-only, unparsed: {error})"
+    return path.stem
+
+
+def choose(title, options, label=str):
     if not options:
         raise ValueError(f"no choices available for {title}")
     for number, option in enumerate(options, 1):
-        print(f"{number}. {option}")
+        print(f"{number}. {label(option)}")
     index = int(input(f"{title}: "))
     if not 1 <= index <= len(options):
         raise ValueError(f"invalid {title} choice")
@@ -349,15 +400,15 @@ def update(command, assignments):
 
 def prepare(data, assignments):
     lines, fields = frontmatter(data)
-    index, old = fields["command"]
+    index, old, start = fields["command"]
     command, annotation = update(old, assignments)
     before = lines[index]
-    lines[index] = before.replace(old, command, 1)
+    lines[index] = before[:start] + command + before[start + len(old):]
     if "description" in fields:
-        i, description = fields["description"]
+        i, description, start = fields["description"]
         pattern = rf"［(?:档位 [^［］：]+：)?{VALUE} {VALUE}］$"
         updated = re.sub(pattern, annotation, description)
-        lines[i] = lines[i].replace(description, updated, 1)
+        lines[i] = lines[i][:start] + updated + lines[i][start + len(description):]
         print("描述里可能还有模型名，需人工核对", file=sys.stderr)
     if assignments is None:
         print("-" + before.rstrip("\r\n"))
@@ -505,7 +556,8 @@ def main():
         return
     interactive = args.action == "edit"
     if interactive:
-        name = choose("template", sorted(p.stem for p in directory.iterdir() if p.suffix == ".md"))
+        paths = sorted((p for p in directory.iterdir() if p.suffix == ".md"), key=lambda p: p.stem)
+        name = choose("template", paths, template_label).stem
     else:
         name = args.name
     path = template_path(directory, name)

@@ -104,7 +104,7 @@ Known risks:
 | `corral-lead` | Yes | Register the current Herdr terminal as the project's Lead and tell the running Orchestrator where to send reports. |
 | `corral-orchestrator` | Yes | From the main checkout, start this project's Orchestrator with fixed flags, refuse duplicates, wait until ready, and optionally send it the approved-work file path and verify delivery. |
 | `corral-spawn` | Yes | Validate contract & base SHA, create worktree, atomically write JSON, and launch/verify a worker via `hc` (terminal name `<batch>-<task>-<attempt>`; `--no-worktree` is for reviewers/verifiers only); `--resend` resends an undelivered first message once. |
-| `corral-templates` | No | List hc templates (`--dir D` reads local files offline). During host maintenance, use `edit` for a menu, `set` to change one template or `install-examples` to add missing examples. |
+| `corral-templates` | No | List hc templates (`--dir D` reads local files offline). For `codex?` or `claude?`, model and effort are estimates and the template is read-only (see `unparsed:` for the reason). During host maintenance, use `edit` for a menu, `set` to change one template or `install-examples` to add missing examples. |
 | `corral-status` | No | Compare batch records with Git and `hc` without changing resources. List each discrepancy to reconcile. |
 | `corral-verify` | No | Check that a checkout root in this repository is at the full candidate SHA, with no pending Git operation or local changes (ignored files allowed). |
 | `corral-scope` | No | Validate `Allowed paths:` in a contract, check that `base..candidate` stays in scope (with a WARN for deletions and an empty diff), or check with `--disjoint` that parallel tickets' paths do not overlap. |

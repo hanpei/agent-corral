@@ -104,7 +104,7 @@ corral-orchestrator --worktrees /path/to/worktrees/my-project --message-file <�
 | `corral-lead` | 是 | 将当前 Herdr 终端登记为项目 Lead，通知运行中的 Orchestrator 改用新地址汇报。 |
 | `corral-orchestrator` | 是 | 在主 checkout 用固定参数启动本项目的 Orchestrator，查重、等就绪，可选发送需求文件路径并核实送达。 |
 | `corral-spawn` | 是 | 校验合同与 base SHA，建 worktree，原子记 JSON 并经 `hc` 派发与核验 worker（终端名 `<batch>-<task>-<attempt>`；`--no-worktree` 仅限 reviewer/verifier）；`--resend` 为首消息未送达的任务补发一次。 |
-| `corral-templates` | 否 | 列出 hc 模板（`--dir D` 离线读取）。在宿主维护窗口用 `edit` 交互修改、`set` 指定单个模板或 `install-examples` 补装缺少的示例。 |
+| `corral-templates` | 否 | 列出 hc 模板（`--dir D` 离线读取）。`codex?` 或 `claude?` 表示模型与 effort 仅供参考，模板只读，原因见 `unparsed:`。在宿主维护窗口用 `edit` 交互修改、`set` 指定单个模板或 `install-examples` 补装缺少的示例。 |
 | `corral-status` | 否 | 只读核对本批任务记录与 Git、`hc` 实况，逐项列出需要对账的差异。 |
 | `corral-verify` | 否 | 核对本仓 checkout 根目录的 HEAD 与候选完整 SHA，检查未完成的 Git 操作和工作区改动（允许 ignored 文件）。 |
 | `corral-scope` | 否 | 校验合同 `Allowed paths:`，核对 `base..candidate` 改动是否在允许路径内（删除与空 diff 给出 WARN），或用 `--disjoint` 核对并行票路径互不相交。 |

@@ -77,24 +77,99 @@ assert "broken" in out and "error" in out and "codex" in out and "default" in ou
 assert calls.read_text() == "hc templates --json\n"
 print("PASS list sources")
 
-for command in ("my-wrapper -m example", "codex -m example -c=model=other", "codex -- --model other",
+command = ("codex --no-daemon -m 'other' -c service_tier=default -c model_reasoning_effort=low "
+           "--search --sandbox workspace-write -c sandbox_workspace_write.network_access=true -a never")
+item.write_bytes(template(command))
+assert "sample\tcodex\tother\tlow\tsandbox=workspace-write approval=never" in run(*here)
+run(*set_one, "model=example", "effort=high")
+assert item.read_bytes() == template(command.replace("'other'", "'example'").replace("=low", "=high"))
+
+prefix = "env GIT_OPTIONAL_LOCKS=0 claude --model opus --effort high --permission-mode dontAsk"
+rules = ("""--allowedTools "Bash(git show *)" 'Edit(//example/**)' "Read(~/high/*)" """
+         '--disallowedTools "Bash(git * --output*)"')
+for sep, tools in [(" ", "Read,Grep,Glob,Bash,Write"), ("=", "'Read,Grep'"), (" ", '"Read, Grep"')]:
+    suffix = f" --tools{sep}{tools}  {rules}"
+    item.write_bytes(template(prefix + suffix))
+    value = tools.strip("'\"")
+    assert f"sample\tclaude\topus\thigh\tpermission=dontAsk tools={value} {rules}" in run(*here)
+    run(*set_one, "model=sonnet", "effort=max")
+    assert item.read_bytes() == template(prefix.replace("opus", "sonnet").replace("high", "max") + suffix)
+for command in ("codex --search=yes", "codex --search extra", "codex --search --search",
+                "claude --search", "codex --tools Read",
+                "claude --tools", "claude --tools=", 'claude --tools ""', "claude --tools Read Grep",
+                "claude --tools --effort high", "claude --tools --model=opus", "claude --tools=--effort",
+                "claude --tools '--model=opus'", 'claude --tools="--allowedTools"', "claude --tools Read --tools Edit"):
+    item.write_bytes(template(command))
+    arg = "model=opus" if command.startswith("claude") else "model=example"
+    run(*set_one, arg, ok=False)
+    assert not calls.read_text() and item.read_bytes() == template(command)
+print("PASS search and single tools value")
+
+
+def wrapped(value, model_name):
+    return (f"---\r\ndescription:\tco ［{model_name} low］ \t\r\ncommand:\t {value}\t \r\n"
+            "---\r\ncommand: co\r\n").encode()
+
+
+for command, expected in [("co", "co -m other -c model_reasoning_effort=low"),
+                          ("co -m example", "co -c model_reasoning_effort=low -m other")]:
+    item.write_bytes(wrapped(command, "example"))
+    run(*set_one, "model=other", "effort=low", CORRAL_TEMPLATE_WRAPPERS="co=codex")
+    assert item.read_bytes() == wrapped(expected, "other")
+print("PASS wrapper command offsets")
+
+for command in ("my-wrapper -m example", "env -i codex", "codex; echo",
+                'A="$HOME" codex', "A=$(echo) codex", 'A="\x60echo\x60" codex',
+                "A=* codex", "A=? codex", "A=[a] codex", "A=~/dir codex",
+                "env -S/codex", "env 'VAR=something'/codex"):
+    item.write_bytes(template(command))
+    out = run(*here)
+    assert f"sample\tunknown\t{command}\n" in out, (command, out)
+    run(*set_one, "model=example", ok=False)
+    assert item.read_bytes() == template(command)
+
+for command in ("codex -m example -c=model=other", "codex -- --model other",
                 "codex -m example -c model=other", "codex -cmodel=other --model=example",
                 "codex -cmodel_reasoning_effort=low -c model_reasoning_effort=high",
                 "claude --effort high --effort=low", "claude --model opus --model=sonnet",
                 'codex -m "example"', "codex -m", "codex --model --no-daemon",
                 "codex -mexample", "codex --config=model=other", "codex -c 'model = other'",
-                "codex -c", "codex --mystery", "codex exec", "env -i codex", "codex; echo",
+                "codex -c", "codex --mystery", "codex exec", "codex '", "codex -c model.extra=x",
                 "codex | cat", "codex && true", "codex > log", "codex (x)", "codex # comment",
-                'A="$HOME" codex', "A=$(echo) codex", 'A="\x60echo\x60" codex',
-                "A=* codex", "A=? codex", "A=[a] codex", "A=~/dir codex", "codex '",
-                'claude --allowedTools Read "--model" opus', "claude --allowedTools '--'",
-                "env -S/codex", "env 'VAR=something'/codex", "codex -c model.extra=x"):
+                'claude --allowedTools Read "--model" opus', "claude --allowedTools '--'"):
     item.write_bytes(template(command))
     out = run(*here)
-    assert "unknown" in out and command in out, (command, out)
-    run(*set_one, "model=example", ok=False)
+    assert f"sample\t{command.split()[0]}?\t" in out, (command, out)
+    error = run(*set_one, "model=example", ok=False)
+    assert error.replace("BLOCK: ", "\tunparsed: ", 1) in out, (command, out, error)
+    assert not calls.read_text()
     assert item.read_bytes() == template(command)
 print("PASS unsupported commands")
+
+wrappers = dict(CORRAL_TEMPLATE_WRAPPERS="co=codex,helper=claude")
+for command, summary in [
+        ("env A=1 bin/co -m 'other' --extra -c model_reasoning_effort=low", "codex?\tother\tlow"),
+        ("codex --extra -c 'model=example' -c=model_reasoning_effort=high", "codex?\texample\thigh"),
+        ('codex --model="other" -cmodel_reasoning_effort=low --extra', "codex?\tother\tlow"),
+        ("A=1 env B=2 helper --effort=high --extra --model opus", "claude?\topus\thigh"),
+        ("claude --extra --model=sonnet --effort 'low'", "claude?\tsonnet\tlow"),
+        ("codex -m example | echo --effort high", "codex?\texample\tdefault"),
+        ("codex -m example $(touch executed)", "codex?\texample\tdefault")]:
+    item.write_bytes(template(command))
+    data("templates", templates=[dict(name="sample", command=command)])
+    arg = "model=opus" if summary.startswith("claude") else "model=example"
+    error = run(*set_one, arg, ok=False, **wrappers)
+    assert not calls.read_text() and item.read_bytes() == template(command)
+    reason = error.replace("BLOCK: ", "unparsed: ", 1).strip()
+    row = f"sample\t{summary}\t{reason}\n"
+    assert row in run(*here, **wrappers) and not calls.read_text(), command
+    assert row in run(**wrappers) and calls.read_text() == "hc templates --json\n", command
+    out = run("edit", *here, stdin="1\n1\n1\nyes\n", ok=False, **wrappers)
+    assert reason in out.split("template: ")[0] and error in out, out
+    assert not calls.read_text() and item.read_bytes() == template(command)
+    assert not Path("executed").exists()
+data("templates", templates=[dict(name="sample", command="codex")])
+print("PASS read-only fallback in both listings and edit menu")
 
 for flag in ("-m 'other'", "--model other", "-m=other", "--model='other'", "-c model=other",
              "-c=model=other", "-cmodel='other'", "-c 'model=other'"):
