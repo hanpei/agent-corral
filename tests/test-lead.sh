@@ -47,6 +47,10 @@ elif args[0] == "get":
         done(dict(error=dict(kind="unavailable")), 5)
     if t not in terms:
         missing(t)
+    if t == "t5" and data.get("observations"):
+        terms[t]["status"]["state"] = data["observations"].pop(0)
+        if data.get("reuse_after_done") and not data["observations"]:
+            terms[t]["created_ms"] += 1
     done(dict(address=t, **terms[t]))
 elif args[0] == "label":
     t = args[2]
@@ -62,12 +66,17 @@ elif args[0] == "label":
             terms[t]["labels"].pop(k, None)
     done(dict(address=t, **terms[t]))
 elif args[0] == "send":
+    target = terms[args[-2]]
+    if not data.get("unsettled") and "status_at_send" in data:
+        target["status"]["state"] = data.pop("status_at_send")
+    if "--if" in args and args[args.index("--if") + 1] != target["status"]["state"]:
+        done(dict(error=dict(kind="status_mismatch", hint="nothing was typed")), 10)
     if data.get("unsettled", 0) > 0:
         data["unsettled"] -= 1
         if data.get("reused"):
-            terms[args[2]]["created_ms"] += 1
+            target["created_ms"] += 1
         if "retry_state" in data:
-            terms[args[2]]["status"]["state"] = data["retry_state"]
+            target["status"]["state"] = data["retry_state"]
         done(dict(error=data.get("error", dict(kind="unavailable", hint="nothing was typed; retry"))), 5)
     data["sent"].append(args[-2:])
     done(data.get("send", dict(started=True, status="working", turn=3)))
@@ -103,10 +112,46 @@ def run(verdict, name, terms, *args, cwd=repo, extra_env=None, **mock):
     print(f"{name}: {output.strip()}")
     assert result.returncode == (0 if verdict == "PASS" else 1), (name, result.returncode, output)
     assert output.startswith(f"{verdict} lead"), (name, output)
-    return output, json.loads(state.read_text())
+    data = json.loads(state.read_text())
+    for i, call in enumerate(data["calls"]):
+        if call[0] == "send":
+            assert len(call) == 6 and call[:3] == ["send", "--json", "--if"], call
+            assert call[3] in ("idle", "working") and "--force" not in call
+            assert data["calls"][i-1] == ["get", "--json", call[-2]]
+    return output, data
 
 
 me = lambda **labels: term(**{"herdr.space": "sp1", **labels})
+
+orphan = term(parent="t1", **role("orchestrator"))
+for registered, observed, changed, refused in (
+        (False, "idle", None, 0), (True, "working", "idle", 0),
+        (False, "idle", "blocked", 0), (False, "working", None, 1)):
+    lead = me(**role("lead")) if registered else me()
+    out, data = run("BLOCK", "changed-at-send", dict(t20=lead, t5=orphan), "--show",
+                    observations=["idle"] * (1 + refused) + [observed], status_at_send=changed, unsettled=refused)
+    assert "status_mismatch" in out and not data["sent"]
+    assert [c[3] for c in data["calls"] if c[0] == "send"] == ["idle"] * refused + [observed]
+    assert not any(c[0] == "label" for c in data["calls"])
+
+for timeout in ("0", "0.3"):
+    out, data = run("BLOCK", "done-timeout", dict(t20=me(), t5=orphan), "--timeout", timeout,
+                    observations=["idle", "done"])
+    assert "done" in out and "timed out" in out and "idle" in out and "working" in out
+    assert not any(c[0] in ("label", "send") for c in data["calls"])
+    if timeout == "0":
+        assert data["calls"].count(["get", "--json", "t5"]) == 2
+out, data = run("PASS", "done-then-idle", dict(t20=me(), t5=orphan),
+                observations=["done", "done", "idle"])
+assert len(data["sent"]) == 1 and [c[3] for c in data["calls"] if c[0] == "send"] == ["idle"]
+out, data = run("BLOCK", "reused-after-done", dict(t20=me(), t5=orphan),
+                observations=["done", "done", "idle"], reuse_after_done=True)
+assert "changed" in out and not any(c[0] in ("label", "send") for c in data["calls"])
+for created in (None, True, "42"):
+    out, data = run("BLOCK", "bad-identity", dict(t20=me(), t5=dict(orphan, created_ms=created)))
+    assert "created_ms" in out and not any(c[0] in ("label", "send") for c in data["calls"])
+out, data = run("PASS", "no-wait-idle", dict(t20=me(), t5=orphan), "--timeout", "0")
+assert len(data["sent"]) == 1
 
 # Refusals before any change: no terminal, not opted in, linked worktree, dead terminal, a terminal
 # another one started, a second Lead.
@@ -123,6 +168,9 @@ out, data = run("BLOCK", "not-live", dict(t20=me(state="finished")))
 assert "not live" in out and [c[0] for c in data["calls"]] == ["get"]
 out, data = run("BLOCK", "child", dict(t20=me(parent="t9"), t9=term()))
 assert "started by t9" in out and not any(c[0] == "label" for c in data["calls"])
+for parent, others in (("t9", dict(t9=term(state="finished"))), ("t9", {}), ("", {}), (False, {}), ([], {})):
+    out, data = run("BLOCK", "child-or-invalid-parent", dict(t20=me(parent=parent), **others))
+    assert "t20" in out and data["calls"] == [["get", "--json", "t20"]]
 out, data = run("BLOCK", "two-leads", dict(t20=me(), t11=term(**role("lead"))))
 assert "t11" in out and "the user decides" in out and data["terms"]["t20"]["labels"] == {"herdr.space": "sp1"}
 assert not any(c[0] in ("label", "send") for c in data["calls"])
@@ -147,8 +195,13 @@ for parent, failure in ((term(), dict(fail_get="t9")), (term(state=None), {})):
 # A finished old Lead and another project's Lead do not count; no Orchestrator means nothing to repoint.
 out, data = run("PASS", "alone", dict(t20=me(), t1=term(state="finished", **role("lead")),
                                       t12=term(**{"corral.role": "lead", "corral.repo": "/elsewhere"})))
-assert out.strip() == "PASS lead t20" and data["sent"] == []
+assert out.splitlines()[0] == "PASS lead t20" and data["sent"] == []
+assert "no tagged Orchestrator" in out and "manually" in out and "new address" in out
 assert data["terms"]["t20"]["labels"] == {"herdr.space": "sp1", **role("lead")}
+out, data = run("PASS", "manual", dict(t20=me(), t5=term(), t6=term(**{"corral.role": "orchestrator",
+                                                                    "corral.repo": "/elsewhere"})))
+assert "no tagged Orchestrator" in out and not data["sent"]
+assert [c[2] for c in data["calls"] if c[0] == "label"] == ["t20"]
 
 # Without an old Lead, omit the entire parenthetical in both places.
 out, data = run("PASS", "no-old-lead", dict(t20=me(), t5=term(**role("orchestrator"))))
@@ -157,7 +210,11 @@ assert data["sent"] == [["t5", "The Lead is now t20. Send every report with hc s
 assert "now reports here" in out and "(was" not in out
 
 # An orphan is notified by default, but only --show gives it its own tab.
-orphan = term(parent="t1", **role("orchestrator"))
+out, data = run("BLOCK", "lead-label-failed", dict(t20=me(), t5=orphan), fail_label="t20")
+assert "hc label t20 exit=5" in out and "delivered" in out and "duplicate" not in out
+assert len(data["sent"]) == 1 and data["terms"]["t5"]["labels"]["corral.lead"] == "t20"
+out, data = run("PASS", "finish-registration", data["terms"])
+assert not data["sent"] and data["terms"]["t20"]["labels"] == {"herdr.space": "sp1", **role("lead")}
 out, data = run("BLOCK", "delivered-label-failed", dict(t20=me(), t5=orphan), "--show", fail_label="t5")
 assert "delivered" in out and "corral.lead" in out and "rerun" in out and "duplicate" in out
 assert "hc label t5 exit=5" in out and "label write failed" in out
@@ -185,10 +242,11 @@ out, data = run("PASS", "show-after-notify", data["terms"], "--show")
 assert not data["sent"] and data["terms"]["t5"]["labels"]["herdr.space"] == "sp1"
 assert [c for c in data["calls"] if c[0] == "label"] == [["label", "--json", "t5", "herdr.space=sp1"]]
 out, data = run("PASS", "orphan", dict(t20=me(), t1=term(state="finished"), t5=orphan),
-                "--show", unsettled=1, retry_state="done")
+                "--show", unsettled=1, retry_state="done", observations=["idle", "idle", "done", "working"])
 assert data["sent"] == [["t5", "The Lead is now t20 (was t1). Send every report with hc send t20 "
                                "and record the new Lead address in STATE.md."]], data["sent"]
 assert sum(c[0] == "send" for c in data["calls"]) == 2  # one refused while settling, then sent
+assert [c[3] for c in data["calls"] if c[0] == "send"] == ["idle", "working"]
 labels = data["terms"]["t5"]["labels"]
 assert labels["corral.lead"] == "t20" and labels["herdr.space"] == "sp1", labels
 assert "now reports here (was t1)" in out and "closing that tab ends its terminal" in out
@@ -212,10 +270,16 @@ out, data = run("PASS", "replace", dict(t20=me(), t9=term(), t5=working), "--sho
 assert data["sent"][0][0] == "t5" and "(was t8)" in data["sent"][0][1]
 assert data["terms"]["t5"]["labels"]["corral.lead"] == "t20"
 assert "herdr.space" not in data["terms"]["t5"]["labels"] and "own tab" not in out
+assert "not shown" in out and "parent t9 is live" in out
 
 # Without a Herdr space label there is no tab to join.
 out, data = run("PASS", "no-space", dict(t20=term(), t5=term(parent="t1", **role("orchestrator"))), "--show")
 assert "herdr.space" not in data["terms"]["t5"]["labels"] and data["terms"]["t5"]["labels"]["corral.lead"] == "t20"
+assert "not shown" in out and "Lead has no herdr.space" in out
+out, data = run("PASS", "has-space", dict(t20=me(), t5=term(**role("orchestrator"),
+                                                           **{"herdr.space": "sp2"})), "--show")
+assert "not shown" in out and "already has herdr.space" in out
+assert data["terms"]["t5"]["labels"] == {**role("orchestrator"), "herdr.space": "sp2", "corral.lead": "t20"}
 
 # A refused message leaves the Orchestrator's recorded Lead unchanged.
 for response in ({}, dict(started=False), dict(started=1), dict(started="true")):
@@ -227,6 +291,7 @@ for error in (None, dict(kind="unavailable", hint=["nothing was typed"]),
     out, data = run("BLOCK", "uncertain", dict(t20=me(), t5=orphan), unsettled=1, error=error)
     assert sum(c[0] == "send" for c in data["calls"]) == 1 and data["terms"]["t5"] == orphan
 out, data = run("BLOCK", "still-settling", dict(t20=me(), t5=orphan), "--timeout", "0", unsettled=5)
+assert "hc send t5 exit=5" in out and "nothing was typed" in out
 assert sum(c[0] == "send" for c in data["calls"]) == 1 and data["terms"]["t5"] == orphan
 out, data = run("BLOCK", "reused", dict(t20=me(), t5=orphan), unsettled=1, reused=True)
 assert sum(c[0] == "send" for c in data["calls"]) == 1 and not data["sent"]

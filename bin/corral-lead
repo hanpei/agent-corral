@@ -47,20 +47,16 @@ def live(role, repo):
     return [t["address"] for t in terms]
 
 
-def terminal(address, *, require_ready=False):
+def terminal(address):
     detail = hc("get", address)
     if detail.get("address") != address or detail.get("state") != "live":
         raise ValueError(f"terminal {address} is not live")
     labels = detail.get("labels", {})
     if not isinstance(labels, dict) or not all(isinstance(v, str) for v in labels.values()):
         raise ValueError(f"invalid labels for terminal {address}")
-    if require_ready:
-        status = detail.get("status")
-        state = status.get("state") if isinstance(status, dict) else None
-        if state not in ("idle", "done", "working"):
-            raise ValueError(f"Orchestrator {address} not ready (status.state={state}): read the terminal; "
-                             "leave trust or permission dialogs to the user")
-    return detail.get("parent"), labels, detail.get("created_ms")
+    status = detail.get("status")
+    state = status.get("state") if isinstance(status, dict) else None
+    return (detail.get("parent"), labels, detail.get("created_ms")), state
 
 
 def parent_live(parent):
@@ -77,53 +73,80 @@ def parent_live(parent):
 
 
 def notify(orch, identity, message, timeout):
+    if type(identity[2]) is not int:
+        raise ValueError(f"Orchestrator {orch} has invalid created_ms")
     deadline = time.monotonic() + timeout
-    result = None
+    waiting = False
     while True:
-        if terminal(orch, require_ready=True) != identity:
+        current, state = terminal(orch)
+        if current != identity or type(current[2]) is not int:
             raise ValueError(f"Orchestrator {orch} changed before send")
-        if result is not None and time.monotonic() >= deadline:
+        if state not in ("idle", "working", "done"):
+            raise ValueError(f"Orchestrator {orch} not ready (status.state={state}): read the terminal; "
+                             "leave trust or permission dialogs to the user")
+        result = None
+        if waiting and time.monotonic() >= deadline:
             break
-        result = subprocess.run(["hc", "send", "--json", orch, message], capture_output=True, text=True)
-        if not result.returncode:
+        # hc has no --if done. Wait within the same budget as an explicitly refused send.
+        if state != "done":
+            result = subprocess.run(["hc", "send", "--json", "--if", state, orch, message],
+                                    capture_output=True, text=True)
+            if not result.returncode:
+                break
+            error = hc_error(result)
+            hint = error.get("hint")
+            if not (error.get("kind") == "unavailable" and isinstance(hint, str)
+                    and hint.split(";", 1)[0].strip() == "nothing was typed"):
+                break
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
             break
-        # Retry only an explicit refusal, and only while the same Orchestrator is still there.
-        error = hc_error(result)
-        hint = error.get("hint")
-        if not (error.get("kind") == "unavailable" and isinstance(hint, str)
-                and hint.split(";", 1)[0].strip() == "nothing was typed"):
-            break
-        time.sleep(min(1, max(0, deadline - time.monotonic())))
+        waiting = True
+        time.sleep(min(1, remaining))
         if time.monotonic() >= deadline:
             break
+    if result is None:
+        raise ValueError(f"notification to Orchestrator {orch} timed out (status.state={state}); "
+                         "read the terminal and retry when safe in idle or working")
     sent = hc("send", orch, result=result)
     if sent.get("started") is not True:
         raise ValueError(f"message to Orchestrator {orch} not started: {sent}; read the terminal")
 
 
 def register(repo, address, timeout, show):
-    parent, labels, _ = terminal(address)
+    (parent, labels, _), _ = terminal(address)
     if labels.get("corral.role", "lead") != "lead" or "corral.batch" in labels or "corral.task" in labels:
         raise ValueError(f"terminal {address} has a conflicting corral.role, corral.batch or corral.task")
     if labels.get("corral.role") == "lead" and labels.get("corral.repo", str(repo)) != str(repo):
         raise ValueError(f"terminal {address} is already the Lead for another project")
-    if parent_live(parent):
+    if parent is not None:
+        if not isinstance(parent, str) or not parent:
+            raise ValueError(f"terminal {address} has an invalid parent: {parent!r}")
         raise ValueError(f"terminal {address} was started by {parent}; the Lead is a terminal the user opened")
     others = [t for t in live("lead", repo) if t != address]
     if others:
         raise ValueError(f"another Lead is running for this project: {' '.join(others)}; "
                          "the user decides which one stays")
-    if labels.get("corral.role") != "lead" or labels.get("corral.repo") != str(repo):
-        hc("label", address, "corral.role=lead", f"corral.repo={repo}")
-
+    needs_registration = labels.get("corral.role") != "lead" or labels.get("corral.repo") != str(repo)
     notes = []
     space = labels.get("herdr.space")
-    for orch in live("orchestrator", repo):
-        identity = terminal(orch)
+    orchestrators = live("orchestrator", repo)
+    if not orchestrators:
+        notes.append("no tagged Orchestrator for this project; tell any manually started Orchestrator "
+                     "the new address by hand")
+    delivered = []
+    for orch in orchestrators:
+        identity, _ = terminal(orch)
         parent, labels, _ = identity
         if labels.get("corral.role") != "orchestrator" or labels.get("corral.repo") != str(repo):
             raise ValueError(f"terminal {orch} is no longer this project's Orchestrator")
-        can_show = space and "herdr.space" not in labels and not parent_live(parent)
+        reason = None
+        if not space:
+            reason = "Lead has no herdr.space"
+        elif "herdr.space" in labels:
+            reason = "already has herdr.space"
+        elif parent_live(parent):
+            reason = f"parent {parent} is live"
         lead = labels.get("corral.lead") or parent
         if lead == address:
             notes.append(f"orchestrator {orch} already reports here")
@@ -137,8 +160,11 @@ def register(repo, address, timeout, show):
             except (OSError, ValueError) as error:
                 raise ValueError(f"notification delivered to Orchestrator {orch}, but writing corral.lead failed; "
                                  f"rerunning will duplicate the notification: {error}") from error
+            delivered.append(orch)
             notes.append(f"orchestrator {orch} now reports here{previous}")
-        if can_show:
+        if reason and show:
+            notes.append(f"orchestrator {orch} not shown: {reason}")
+        if not reason:
             if show:
                 hc("label", orch, f"herdr.space={space}")
                 action = "shown in its own tab"
@@ -146,13 +172,22 @@ def register(repo, address, timeout, show):
                 action = "hidden; rerun with --show to open it in its own tab"
             notes.append(f"orchestrator {orch} {action}: closing that tab ends its terminal; "
                          f"hide it with: herdr-app do terminal.park --terminal {orch}")
+    # A refused notification must leave even a first-time Lead unlabelled.
+    if needs_registration:
+        try:
+            hc("label", address, "corral.role=lead", f"corral.repo={repo}")
+        except (OSError, ValueError) as error:
+            if not delivered:
+                raise
+            raise ValueError(f"notification delivered to {' '.join(delivered)} and corral.lead updated, "
+                             f"but registering Lead {address} failed: {error}") from error
     print(f"PASS lead {address}", *notes, sep="\n")
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     p.add_argument("--terminal", default=os.environ.get("HC_TERMINAL_ID"), help="default: $HC_TERMINAL_ID")
-    p.add_argument("--timeout", type=float, default=30, help="seconds to keep retrying a refused send")
+    p.add_argument("--timeout", type=float, default=30, help="seconds to wait on done or retry a refused send")
     p.add_argument("--show", action="store_true", help="show an orphaned Orchestrator in its own tab")
     a = p.parse_args()
     if not a.terminal:

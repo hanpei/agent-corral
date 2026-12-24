@@ -23,7 +23,7 @@ env = dict(PATH=f"{mock}:{home / '.local/bin'}:{os.environ['PATH']}", HOME=str(h
            XDG_CONFIG_HOME=str(home), GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null",
            GIT_TERMINAL_PROMPT="0", MOCK_HC_STATE=str(state_file))
 (mock / "hc").write_text('''#!/usr/bin/env python3
-import json, os, sys
+import json, os, re, sys
 from pathlib import Path
 path = Path(os.environ["MOCK_HC_STATE"])
 state = json.loads(path.read_text())
@@ -36,6 +36,10 @@ def fail(kind, code):
     print(json.dumps({"error": {"kind": kind, "message": kind}}), file=sys.stderr)
     sys.exit(code)
 if args[0] == "run":
+    if "--name" in args:
+        name = args[args.index("--name") + 1]
+        if not re.fullmatch("[a-z0-9][a-z0-9_.-]{0,31}", name) or re.fullmatch("t[0-9]+", name):
+            fail("invalid_params", 1)
     code = 0
     if state.get("run_errors"):
         code, stdout, stderr = state["run_errors"].pop(0)
@@ -163,8 +167,8 @@ run = root / "worktrees" / "project" / "_runs" / "batch"
 contract = root / "approved contract.md"
 contract.write_text("Allowed paths:\n- tracked\n")
 
-def spawn(task, *args, cwd=repo, attempt=1, commit=base, **kwargs):
-    return command(cwd, "corral-spawn", "--run-dir", run, "--batch", "batch", "--task", task,
+def spawn(task, *args, cwd=repo, attempt=1, batch="batch", commit=base, **kwargs):
+    return command(cwd, "corral-spawn", "--run-dir", run, "--batch", batch, "--task", task,
                    "--attempt", attempt, "--contract", contract, "--template", "impl-high",
                    "--parent", "tparent", "--base", commit, *args, **kwargs)
 
@@ -207,6 +211,39 @@ assert task["worktree_status"] == "created" and Path(task["worktree"]).is_dir()
 assert task["launch_status"] == "launched" and task["message"] == retry[-1]
 assert list(state()["terms"]) == [task["terminal"]] and inspect == ["get", "--json", task["terminal"]]
 teardown("taken", contains="PASS teardown")
+
+# A full attempt suffix needs at least one leading alphanumeric character.
+for batch, task_id, attempt, expected in (
+        ("_ops", "Ops_A", 1, "ops-ops_a-1"),
+        ("x" * 1000, "long", 12, "x" * 29 + "-12"),
+        ("7batch", "fits", 10**29, "7-" + str(10**29)),
+        ("batch", "full", 10**30, None),
+        ("batch", "overflow", 10**40, None),
+        ("__-.", "__", 1, None)):
+    before = len(state()["calls"])
+    spawn(task_id, "--no-worktree", batch=batch, attempt=attempt,
+          contains="without --name" if expected is None else "PASS spawn")
+    launch, inspect = state()["calls"][before:]
+    assert launch[0] == "run"
+    if expected is None:
+        assert "--name" not in launch
+    else:
+        assert launch[3:5] == ["--name", expected], launch
+    task = record(task_id, attempt)
+    term = state()["terms"][task["terminal"]]
+    assert inspect == ["get", "--json", task["terminal"]] and task["launch_status"] == "launched"
+    assert task["batch"] == batch and task["attempt"] == attempt and task["message"] == launch[-1]
+    assert task["created_ms"] == term["created_ms"] and task["argv"] == term["argv"]
+    assert term["labels"]["corral.attempt"] == str(attempt)
+    teardown(task_id, attempt=attempt, contains="PASS teardown")
+
+before = len(state()["calls"])
+change_state(state() | dict(run_errors=[collision]))
+spawn("unnamed", "--no-worktree", attempt=10**31, ok=False, contains="without --name")
+launch, = state()["calls"][before:]
+assert launch[0] == "run" and "--name" not in launch and not state()["terms"]
+task = record("unnamed", 10**31)
+assert task["launch_status"] == "launching" and "terminal" not in task
 
 for case, responses in (
         ("ordinary", [(1, "", '{"error":{"kind":"unavailable"}}')]),
@@ -251,13 +288,14 @@ assert term["labels"] == {"corral." + k: str(a[k]) for k in ("repo", "batch", "t
 assert str(contract) in actions()[-1][-1] and base in actions()[-1][-1] and str(run) in actions()[-1][-1]
 run_args = actions()[-1]
 assert run_args[run_args.index("--name") + 1] == "batch-a-1", run_args
-# Names follow hc's rule (1-32 of a-z 0-9 - _) and keep the attempt suffix when cut.
+# Preserve the naming style and reject names that look like terminal addresses after truncation.
 import importlib.machinery, importlib.util
 sys.dont_write_bytecode = True
 loader = importlib.machinery.SourceFileLoader("corral_spawn", str(project / "bin/corral-spawn"))
 module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
 loader.exec_module(module)
 name = module.terminal_name
+assert name("T7") is None and name("T" + "1" * 31 + "-tail") is None
 assert name("Alpha.Beta-T12", "-3") == "alpha-beta-t12-3"
 long = name("x" * 40 + "-Task", "-12")
 assert len(long) == 32 and long.endswith("-12") and long.startswith("x"), long

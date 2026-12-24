@@ -24,10 +24,12 @@
 
 在已接入的项目里开一个 agent 作 **Lead**，你只和它对话。每次新开或重开会话，让 Lead 在项目主 checkout 运行 `corral-lead`。你也可以自行将稳定副本的 [`skills/corral-lead`](skills/corral-lead) 目录软链到所用 agent 的 skills 目录下，保留目录名 `corral-lead`，用该 skill 登记（Claude Code 中为 `/corral-lead`）。
 
-请用自己打开的终端登记。已有其他角色、批次或任务标签的终端，以及其他项目的 Lead，都不能登记。重复登记同一项目时，已指向你的 Orchestrator 不会再收到通知。
+请用自己直接打开的终端登记。子终端即使在父终端结束或移除后也不能登记。已有其他角色、批次或任务标签的终端，以及其他项目的 Lead，都不能登记。重复登记同一项目时，已指向你的 Orchestrator 不会再收到通知。
 
-- 每次通知前（含重试）只接受 Orchestrator 的 `status.state` 为 `idle`、`done` 或 `working`。未就绪时先读终端，信任或权限框交你处理。若通知已送达但写入 `corral.lead` 失败，重跑会重复通知。
-- 父终端已结束或不存在时，若能显示 Orchestrator，默认只给出提示。需要单独的标签页时运行 `corral-lead --show`。**关闭该标签页会结束终端**，要收回请用 `herdr-app do terminal.park --terminal <地址>`。
+- 每次通知前（含重试）重新核对 Orchestrator 身份，按最新状态用 `hc send --if idle` 或 `hc send --if working`。状态不符时 BLOCK，不输入、不写标签。投递结果不明时先读终端，不盲目重发。若通知已送达但写入 `corral.lead` 失败，重跑会重复通知。
+- `done` 无法条件发送，只等待并重新检查，与明确未输入后的重试共用 `--timeout`（默认 30 秒，设为 0 不等待）。超时 BLOCK。若一直是 `done`，请先确认终端安全，让它回到 `idle` 或 `working` 后再登记。信任或权限框由你处理。
+- **手工启动的 Orchestrator** 没有项目标签。找不到带标签的 Orchestrator 时，登记仍会 PASS 并提示。重启后，新 Lead 要核实已知地址仍属于本批正在运行的手工终端，读终端确认安全，按上述状态条件手动用 `hc send` 告知新地址，确认送达并核实 Orchestrator 已更新 `STATE.md`。身份或投递不明时先停下核实，不猜地址、不强发。
+- 默认只提示可显示的 Orchestrator。运行 `corral-lead --show` 可将它放到单独的标签页。若 Lead 缺少 `herdr.space`、Orchestrator 已有 `herdr.space` 或其父终端仍在运行，登记照常完成并说明未显示的原因。**关闭该标签页会结束终端**，要收回请用 `herdr-app do terminal.park --terminal <地址>`。
 
 用下面的模板把需求发给 Lead。
 
@@ -110,7 +112,7 @@ corral-orchestrator --worktrees /path/to/worktrees/my-project --message-file <�
 | `corral-teardown` | 是 | 核对终端身份、`hc` 会话、干净工作区（无 ignored）且已合主分支后，回收单任务资源（禁用 `--force`/`-D`）。 |
 | `corral-archive-sessions` | 是 | 批末由 Lead 列出本批在已删除目录中启动的 Codex 会话，加 `--apply` 归档（可 `codex unarchive` 恢复）。 |
 
-`corral-orchestrator` 和 `corral-spawn` 仅在首次 `hc run` 明确因终端重名（`name_taken`）失败时提示并去掉 `--name` 重试一次。已返回地址或启动结果不明时不重试。
+`corral-orchestrator` 和 `corral-spawn` 会规范化终端名，最多保留 32 个字符，保留完整的 `-<attempt>` 后缀。无法生成合法名时提示并直接无名启动一次。只有带名启动明确因重名（`name_taken`）失败时才去掉 `--name` 重试一次。已返回地址或启动结果不明时不重试。
 
 `corral-lead`、`corral-orchestrator`、`corral-spawn`、`corral-teardown` 用 `--help` 查参数，其余用法见 [`workflow.md`](workflow.md)。
 

@@ -24,10 +24,12 @@ To install manually, follow the same `INSTALL.md`.
 
 Open one agent in an opted-in project as the **Lead**. You only talk to the Lead. Each time you start or reopen a Lead session, have it run `corral-lead` from the project's main checkout. To register via a skill instead, symlink the stable copy's [`skills/corral-lead`](skills/corral-lead) directory into your agent's skills directory under the name `corral-lead` (invoke it as `/corral-lead` in Claude Code).
 
-Register from a terminal you opened yourself. Terminals tagged with another role, a batch or a task, and Leads for other projects cannot register. Registering again for the same project skips notifications to Orchestrators that already report to you.
+Register from a terminal you opened yourself. A terminal with a parent cannot register, even if the parent has finished or been removed. Terminals tagged with another role, a batch or a task, and Leads for other projects cannot register either. Registering again for the same project skips notifications to Orchestrators that already report to you.
 
-- Before each notification, including retries, the Orchestrator's `status.state` must be `idle`, `done` or `working`. If it is not ready, the Lead reads the terminal and leaves trust or permission dialogs to you. If delivery succeeds but writing `corral.lead` fails, rerunning will duplicate the notification.
-- If the parent terminal has ended or is missing and the Orchestrator can be shown, the default is to print a hint. Run `corral-lead --show` to open it in its own tab. **Closing that tab ends the terminal.** Hide it with `herdr-app do terminal.park --terminal <address>`.
+- Before each notification, including retries, the command rechecks the Orchestrator's identity and uses `hc send --if idle` or `hc send --if working` to match the latest status. A status mismatch returns BLOCK without typing or writing labels. If delivery is uncertain, read the terminal before taking further action. If delivery succeeds but writing `corral.lead` fails, rerunning will duplicate the notification.
+- For `done`, there is no conditional send. The command waits and rechecks, sharing the same `--timeout` with retries after an explicit refusal to type (default 30 seconds, 0 for no wait). A timeout returns BLOCK. If `done` persists, confirm the terminal is safe and bring it back to `idle` or `working` before registering again. Handle trust or permission dialogs yourself.
+- **Manually started Orchestrators** lack project labels. Registration still returns PASS with a reminder if no tagged Orchestrator is found. After a restart, the new Lead verifies that the known address still belongs to this batch's live manual session, reads the terminal to check it is safe, then uses `hc send` by hand with the same status guard to give it the new address. The Lead confirms delivery and checks that the Orchestrator has updated `STATE.md`. Stop and verify any uncertainty about identity or delivery. Never guess an address or force a send.
+- By default, the command prints a hint if the Orchestrator can be shown. Run `corral-lead --show` to open it in its own tab. If the Lead lacks `herdr.space`, the Orchestrator already has `herdr.space` or its parent is still live, registration succeeds and explains why the tab was skipped. **Closing that tab ends the terminal.** Hide it with `herdr-app do terminal.park --terminal <address>`.
 
 Use this template to send your request to the Lead.
 
@@ -110,7 +112,7 @@ Known risks:
 | `corral-teardown` | Yes | Verify terminal identity, `hc` session, clean worktree (no ignored files), and merge into main before removing one task's resources (never `--force`/`-D`). |
 | `corral-archive-sessions` | Yes | At batch end, the Lead lists the Codex sessions the batch started in now-deleted directories; `--apply` archives them (`codex unarchive` restores). |
 
-If the first `hc run` clearly fails because the terminal name is taken (`name_taken`), `corral-orchestrator` and `corral-spawn` warn and retry once without `--name`. They never retry if an address was returned or the launch outcome is unclear.
+`corral-orchestrator` and `corral-spawn` normalize terminal names to at most 32 characters, preserving the full worker `-<attempt>` suffix. If no valid name fits, they warn and launch once without `--name`. Only a clear name collision (`name_taken`) on a named launch triggers one unnamed retry. They never retry if an address was returned or the launch outcome is unclear.
 
 Run `--help` on `corral-lead`, `corral-orchestrator`, `corral-spawn` and `corral-teardown` for flags. See [`workflow.md`](workflow.md) for other usage.
 

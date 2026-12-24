@@ -16,13 +16,21 @@ def git(*args):
 
 
 def terminal_name(stem, suffix=""):
-    # hc names are unique among live terminals: 1-32 of a-z 0-9 - _
-    stem = re.sub("[^a-z0-9_-]+", "-", stem.lower()).strip("-")
-    return stem[:32 - len(suffix)].rstrip("-") + suffix
+    # Keep the whole suffix and at least one alphanumeric character from the stem.
+    stem = re.sub("[^a-z0-9_-]+", "-", stem.lower()).lstrip("-_")
+    if not stem or len(suffix) >= 32:
+        return None
+    name = stem[:32 - len(suffix)].rstrip("-") + suffix
+    if not re.fullmatch("[a-z0-9][a-z0-9_.-]{0,31}", name) or re.fullmatch("t[0-9]+", name):
+        return None
+    return name
 
 
 def run_terminal(name, *args):
     cmd = ["hc", "run", "--bg", "--json"]
+    if name is None:
+        print("hc run: no valid terminal name, starting without --name", file=sys.stderr)
+        return subprocess.run([*cmd, *args], capture_output=True, text=True)
     result = subprocess.run([*cmd, "--name", name, *args], capture_output=True, text=True)
     # Only a single, unambiguous error rules out a terminal already being started.
     outputs = [s for s in (result.stdout, result.stderr) if s.strip(" \t\r\n")]

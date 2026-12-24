@@ -6,6 +6,7 @@ exec python3 - "$project/bin/corral-orchestrator" <<'PY'
 import json
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -21,7 +22,7 @@ env = dict(HOME=str(root), PATH=f"{root}:{os.environ['PATH']}", MOCK=str(state),
            GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1", HC_TERMINAL_ID="t9")
 mock = root / "hc"
 mock.write_text('''#!/usr/bin/env python3
-import json, os, sys
+import json, os, re, sys
 from pathlib import Path
 data = json.loads(Path(os.environ["MOCK"]).read_text())
 calls = Path(os.environ["CALLS"])
@@ -35,6 +36,11 @@ if args[0] == "ls":
         sys.exit(7)
     print(json.dumps(dict(hidden_finished=0, terminals=data["running"])))
 elif args[0] == "run":
+    if "--name" in args:
+        name = args[args.index("--name") + 1]
+        if not re.fullmatch("[a-z0-9][a-z0-9_.-]{0,31}", name) or re.fullmatch("t[0-9]+", name):
+            print(json.dumps(dict(error=dict(kind="invalid_params", message=name))), file=sys.stderr)
+            sys.exit(1)
     if data.get("run_errors"):
         code, stdout, stderr = data["run_errors"].pop(0)
         Path(os.environ["MOCK"]).write_text(json.dumps(data))
@@ -119,6 +125,15 @@ assert worktrees.is_dir()
 kinds = [c[0] for c in log]
 assert kinds == ["ls", "run", "get", "wait", "get", "get", "send"], kinds
 assert log[-1] == ["send", "--json", "t5", f"Read {message} and follow it."], log[-1]
+
+# The normal prefix already starts with a letter. Exercise the helper's other boundaries directly.
+terminal_name = runpy.run_path(command)["terminal_name"]
+assert terminal_name("_Ops") == "ops"
+assert terminal_name("___...") is None and terminal_name("T123") is None
+assert terminal_name("T" + "1" * 31 + "-tail") is None
+assert terminal_name("x" * 1000) == "x" * 32
+assert terminal_name("xyz", "-" + "1" * 30) == "x-" + "1" * 30
+assert terminal_name("xyz", "-" + "1" * 31) is None
 
 taken = json.dumps(dict(error=dict(kind="name_taken", hint="pick another name, or kill the one holding it",
                                    message=f'a live terminal is already named "{name[1]}"')))
