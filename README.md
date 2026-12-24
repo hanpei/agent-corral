@@ -110,6 +110,8 @@ corral-orchestrator --worktrees /path/to/worktrees/my-project --message-file <�
 | `corral-teardown` | 是 | 核对终端身份、`hc` 会话、干净工作区（无 ignored）且已合主分支后，回收单任务资源（禁用 `--force`/`-D`）。 |
 | `corral-archive-sessions` | 是 | 批末由 Lead 列出本批在已删除目录中启动的 Codex 会话，加 `--apply` 归档（可 `codex unarchive` 恢复）。 |
 
+`corral-orchestrator` 和 `corral-spawn` 仅在首次 `hc run` 明确因终端重名（`name_taken`）失败时提示并去掉 `--name` 重试一次。已返回地址或启动结果不明时不重试。
+
 `corral-lead`、`corral-orchestrator`、`corral-spawn`、`corral-teardown` 用 `--help` 查参数，其余用法见 [`workflow.md`](workflow.md)。
 
 ## 仓外工作目录

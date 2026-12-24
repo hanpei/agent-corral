@@ -110,6 +110,8 @@ Known risks:
 | `corral-teardown` | Yes | Verify terminal identity, `hc` session, clean worktree (no ignored files), and merge into main before removing one task's resources (never `--force`/`-D`). |
 | `corral-archive-sessions` | Yes | At batch end, the Lead lists the Codex sessions the batch started in now-deleted directories; `--apply` archives them (`codex unarchive` restores). |
 
+If the first `hc run` clearly fails because the terminal name is taken (`name_taken`), `corral-orchestrator` and `corral-spawn` warn and retry once without `--name`. They never retry if an address was returned or the launch outcome is unclear.
+
 Run `--help` on `corral-lead`, `corral-orchestrator`, `corral-spawn` and `corral-teardown` for flags. See [`workflow.md`](workflow.md) for other usage.
 
 ## External Workspace

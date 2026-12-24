@@ -21,6 +21,35 @@ def terminal_name(stem, suffix=""):
     return stem[:32 - len(suffix)].rstrip("-") + suffix
 
 
+def run_terminal(name, *args):
+    cmd = ["hc", "run", "--bg", "--json"]
+    result = subprocess.run([*cmd, "--name", name, *args], capture_output=True, text=True)
+    # Only a single, unambiguous error rules out a terminal already being started.
+    outputs = [s for s in (result.stdout, result.stderr) if s.strip(" \t\r\n")]
+    if result.returncode <= 0 or len(outputs) != 1:
+        return result
+
+    def unique_object(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError("duplicate JSON key")
+        return obj
+
+    try:
+        data = json.loads(outputs[0], object_pairs_hook=unique_object)
+    except (ValueError, RecursionError):
+        return result
+    if not isinstance(data, dict) or data.keys() != {"error"}:
+        return result
+    error = data["error"]
+    if (not isinstance(error, dict) or error.get("kind") != "name_taken"
+            or error.keys() - {"kind", "hint", "message"}
+            or not all(isinstance(v, str) for v in error.values())):
+        return result
+    print(f"hc run: name {name!r} taken, retrying without --name", file=sys.stderr)
+    return subprocess.run([*cmd, *args], capture_output=True, text=True)
+
+
 def parse_launch_config(argv):
     tokens = list(argv)
     if len(tokens) >= 3 and Path(tokens[0]).name in ("sh", "bash", "zsh") and tokens[1] == "-c":
@@ -222,9 +251,8 @@ def main():
     task.update(message=message, launch_status="launching")
     write_json(meta, task)
     name = terminal_name(f"{task['batch']}-{task['task']}", f"-{task['attempt']}")
-    launch = subprocess.run(["hc", "run", "--bg", "--json", "--name", name, "--cwd", str(cwd), "--parent", a.parent,
-                             "--outlive-parent", "--no-notify", *labels, a.template, message],
-                            capture_output=True, text=True)
+    launch = run_terminal(name, "--cwd", str(cwd), "--parent", a.parent, "--outlive-parent", "--no-notify",
+                          *labels, a.template, message)
     if launch.stderr:
         print(launch.stderr, file=sys.stderr, end="")
     if not launch.stdout.strip():

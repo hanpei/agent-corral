@@ -36,6 +36,14 @@ def fail(kind, code):
     print(json.dumps({"error": {"kind": kind, "message": kind}}), file=sys.stderr)
     sys.exit(code)
 if args[0] == "run":
+    code = 0
+    if state.get("run_errors"):
+        code, stdout, stderr = state["run_errors"].pop(0)
+        sys.stderr.write(stderr)
+        if stdout is not None:  # None keeps the normal address and terminal creation below.
+            save()
+            sys.stdout.write(stdout)
+            sys.exit(code)
     if state.get("raw_run_stdout") is not None:
         if state.get("raw_run_create_term"):
             tid = f"t{state['next']}"; state["next"] += 1
@@ -63,6 +71,7 @@ if args[0] == "run":
     compact = dict(address=address, agent="sh", cwd=cwd, first_message=fm,
                    parent=parent, state="live", template=args[-2], turn=fm["turn"])
     print(json.dumps(compact))
+    sys.exit(code)
 elif args[0] == "get":
     if touch := state.pop("get_touch_file", None):
         Path(touch).write_text("concurrent write")
@@ -183,6 +192,51 @@ git(repo, "branch", "task/existing")
 spawn("existing", "--branch", "task/existing", ok=False)
 assert not actions()
 git(repo, "branch", "-d", "task/existing")
+
+# A clear collision permits one unnamed run for the same task and first message.
+taken = json.dumps(dict(error=dict(kind="name_taken", hint="pick another name, or kill the one holding it",
+                                   message='a live terminal is already named "batch-taken-1"')))
+collision = (1, "", taken)
+change_state(state() | dict(run_errors=[collision]))
+spawn("taken", contains="retrying without --name")
+first, retry, inspect = state()["calls"]
+assert first[:5] == ["run", "--bg", "--json", "--name", "batch-taken-1"], first
+assert retry == first[:3] + first[5:], retry
+task = record("taken")
+assert task["worktree_status"] == "created" and Path(task["worktree"]).is_dir()
+assert task["launch_status"] == "launched" and task["message"] == retry[-1]
+assert list(state()["terms"]) == [task["terminal"]] and inspect == ["get", "--json", task["terminal"]]
+teardown("taken", contains="PASS teardown")
+
+for case, responses in (
+        ("ordinary", [(1, "", '{"error":{"kind":"unavailable"}}')]),
+        ("text", [(1, "", "name_taken")]),
+        ("unknown", [(1, "partial", taken)]),
+        ("mixed", [(1, "", '{"address":"t5","error":{"kind":"name_taken"}}')]),
+        ("extra", [(1, "", '{"error":{"kind":"name_taken","address":"t5"}}')]),
+        ("duplicate", [(1, "", '{"error":{"kind":"other","kind":"name_taken"}}')]),
+        ("zero", [(0, taken, "")]),
+        ("twice", [(1, taken, ""), collision])):
+    before = len(state()["calls"])
+    change_state(state() | dict(run_errors=responses))
+    spawn(case, "--no-worktree", ok=False, contains="BLOCK spawn")
+    calls = state()["calls"][before:]
+    assert [c[0] for c in calls] == ["run"] * len(responses) and not state()["terms"], calls
+    if case == "twice":
+        assert calls[1] == calls[0][:3] + calls[0][5:], calls
+    task = record(case)
+    assert task["launch_status"] == "launching" and "terminal" not in task
+
+# Nonzero exit with an address still follows the identity and incomplete-delivery path.
+before = len(state()["calls"])
+change_state(state() | dict(run_errors=[(1, None, taken)]))
+spawn("address", "--no-worktree", ok=False, contains="delivery incomplete")
+task = record("address")
+assert [c[0] for c in state()["calls"][before:]] == ["run", "get"]
+term = state()["terms"][task["terminal"]]
+assert task["launch_status"] == "incomplete" and task["first_message"] == term["first_message"]
+assert task["created_ms"] == term["created_ms"] and task["argv"] == term["argv"]
+teardown("address", contains="PASS teardown")
 
 # Default path/branch, launch label/argv, exact attempt and cleanup checks.
 spawn("A", contains="PASS spawn")

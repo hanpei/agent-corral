@@ -35,6 +35,12 @@ if args[0] == "ls":
         sys.exit(7)
     print(json.dumps(dict(hidden_finished=0, terminals=data["running"])))
 elif args[0] == "run":
+    if data.get("run_errors"):
+        code, stdout, stderr = data["run_errors"].pop(0)
+        Path(os.environ["MOCK"]).write_text(json.dumps(data))
+        sys.stdout.write(stdout)
+        sys.stderr.write(stderr)
+        sys.exit(code)
     labels = dict(args[i + 1].split("=", 1) for i, a in enumerate(args) if a == "--label")
     data.setdefault("labels", dict(labels, where="fixture"))
     Path(os.environ["MOCK"]).write_text(json.dumps(data))
@@ -83,7 +89,7 @@ message.write_text("Approved work.\n")
 
 
 def run(verdict, name, *args, cwd=repo, statuses=(None, "idle"), running=(), term="live",
-        send=None, unsettled=0, extra_env=None, **mock):
+        send=None, unsettled=0, extra_env=None, prefix="", **mock):
     state.write_text(json.dumps({**dict(statuses=list(statuses), running=list(running), state=term,
                                         unsettled=unsettled, created=[1],
                                         send=send or dict(started=True, status="idle", turn=0)), **mock}))
@@ -94,7 +100,7 @@ def run(verdict, name, *args, cwd=repo, statuses=(None, "idle"), running=(), ter
     print(f"{name}: {output.strip()}")
     expected = 0 if verdict == "PASS" else 1
     assert result.returncode == expected, (name, result.returncode, output)
-    assert output.startswith(f"{verdict} orchestrator"), (name, output)
+    assert output.startswith(f"{prefix}{verdict} orchestrator"), (name, output)
     return output, json.loads(calls.read_text()) if calls.exists() else []
 
 
@@ -113,6 +119,31 @@ assert worktrees.is_dir()
 kinds = [c[0] for c in log]
 assert kinds == ["ls", "run", "get", "wait", "get", "get", "send"], kinds
 assert log[-1] == ["send", "--json", "t5", f"Read {message} and follow it."], log[-1]
+
+taken = json.dumps(dict(error=dict(kind="name_taken", hint="pick another name, or kill the one holding it",
+                                   message=f'a live terminal is already named "{name[1]}"')))
+collision = (1, "", taken)
+unnamed = run_call[:3] + run_call[5:]
+out, log = run("PASS", "name-taken", *wt, "--message-file", str(message), statuses=("idle",),
+               run_errors=[collision])
+assert "retrying without --name" in out and "PASS orchestrator t5" in out, out
+assert [c[0] for c in log] == ["ls", "run", "run", "get", "get", "send"], log
+assert log[1:3] == [run_call, unnamed] and log[-1][-1] == f"Read {message} and follow it.", log
+
+out, log = run("BLOCK", "second-run-fails", *wt, run_errors=[(1, taken, ""), collision],
+               prefix=f"hc run: name {name[1]!r} taken, retrying without --name\n")
+assert "hc run exit=1" in out and log == [["ls", "--json", *labels], run_call, unnamed], log
+for case, response in (
+        ("ordinary", (1, "", '{"error":{"kind":"unavailable"}}')),
+        ("text", (1, "", "name_taken")),
+        ("unknown", (1, "partial", taken)),
+        ("address", (1, '{"address":"t5"}', taken)),
+        ("mixed", (1, "", '{"address":"t5","error":{"kind":"name_taken"}}')),
+        ("extra", (1, "", '{"error":{"kind":"name_taken","address":"t5"}}')),
+        ("duplicate", (1, "", '{"error":{"kind":"other","kind":"name_taken"}}')),
+        ("zero", (0, taken, ""))):
+    out, log = run("BLOCK", case, *wt, run_errors=[response])
+    assert log == [["ls", "--json", *labels], run_call] and "retrying" not in out, log
 
 out, log = run("PASS", "unsettled", *wt, "--message-file", str(message), statuses=("idle",), unsettled=2)
 # Identity is rechecked before every send attempt.
