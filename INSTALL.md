@@ -70,6 +70,40 @@
 1. 在项目主仓分别打开将使用的 Agent，由用户确认目录信任。不要用 `hc send` 代替：它会自动确认 Codex 的信任框。各角色的权限与已知风险见 `README.md` 的“Agent 权限与沙箱”。
 2. 按 `README.md` 的“开始一批任务”启动 Orchestrator，用一个小 ticket 试跑派发、核验、快进与清理。
 
+## 可选：手动安装 hc 示例模板
+
+这一步独立于项目接入，`install.sh` 不安装模板。只有用户明确要求时，才在宿主会话的维护窗口操作。修改本地模板会影响所有项目下一次使用同名模板的派发。批次内的 agent 不安装或修改模板。
+
+1. 确认所有项目都没有活跃批次，暂停新派发。查看 `hc ls --json`，查询失败、结果无法解析、仍有带 `corral.batch` 或 `corral.role=orchestrator` 的 live 终端时停止。逐个核实无标签的 Codex 和 Claude 终端，无法确认空闲就停止。
+2. 在稳定副本根目录检查 [四个示例](templates/hc/)，确认下方目标目录（含软链指向）与 core 使用的目录一致。只补缺失文件，已有条目包括悬空软链都列为 `skip`，保留原样。
+
+```sh
+python3 - <<'PY'
+import os
+from pathlib import Path
+
+config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+dest = config / "herdr-core/templates"
+dest.mkdir(parents=True, exist_ok=True)
+for role in ("implementer", "reviewer", "verifier", "advisor"):
+    source = Path("templates/hc") / (role + ".md")
+    data = source.read_bytes()
+    try:
+        with (dest / source.name).open("xb") as target:
+            target.write(data)
+    except FileExistsError:
+        print("skip", source.name)
+    else:
+        print("installed", source.name)
+PY
+```
+
+用 `hc templates --json` 核对名称和命令，尤其是跳过的同名文件。示例使用 CLI 默认模型和 effort。有最低要求的票须在本地模板的 `command` 行明确指定，报告记录实际值，不可观察写 `unknown`。按 profile 预先授权报告目录和提交所需的 Git 目录（见 README「维护与排障」）。
+
+**Reviewer 权限**。默认只读，完整报告放在一个 `text` 代码块中，由 Orchestrator 用 `hc read` 原样回收。若合同在工作目录外，在本地 reviewer 的 `--allowedTools` 后追加 `"Read(~/<worktrees>/_runs/*/contracts/**)"`。仅在明确授权写报告时再加 `"Edit(//<abs>/_runs/*/reports/**)"`，并将本地模板的只读约束改为只允许写合同指定的报告。替换占位符，尽量缩到本票文件。Claude 路径中 `~/` 从主目录起算，`//` 从文件系统根起算，每条规则连同括号整体加引号作为一个参数。
+
+`dontAsk` 和 git 命令白名单都不提供文件系统隔离，例如 `git diff` 仍可带写文件的参数。首次派发前及 CLI 升级后，用本地测试数据核实合同可读、报告能完整回收、越界写入被拒。权限不符时停止派发。
+
 ## 卸载
 
 先列出要改动和删除的内容，用户确认后再执行。有活跃批次时停下，先按 `workflow.md` 完成清理。

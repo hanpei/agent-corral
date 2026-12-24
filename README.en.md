@@ -18,7 +18,7 @@ This has your agent download and run code from this repo, so feel free to read [
 - **What it touches**: It only adds `corral-*` symlinks to `~/.local/bin/`, never overwriting existing files or changing dotfiles or global config. Mutating commands work only in explicitly opted-in projects.
 - **What the hook does**: It guards against linked worktrees accidentally moving `main` or `integration/*`; **it is an accident guard, not a security boundary**.
 
-To install manually, follow the same `INSTALL.md`.
+To install manually, follow the same `INSTALL.md`. The [four sample hc roles](templates/hc/) are optional. [Install them explicitly](INSTALL.md#可选手动安装-hc-示例模板) during a maintenance window with no active batches in any project. Changes to a local template affect the next dispatch using that name in every project.
 
 ## Start a Batch
 
