@@ -11,7 +11,7 @@
 
 - 必需：`git`、`bash`、`python3`、`shasum`；缺少时停下，由用户安装。
 - `~/.local/bin` 应在 `PATH` 中；不在时继续，并在最后告诉用户如何加入。
-- `hc`（`herdr-core`）只有 `corral-lead`/`corral-orchestrator`/`corral-spawn`/`corral-status`/`corral-teardown` 需要；缺少时继续，在最后汇报。
+- `hc`（`herdr-core`）是 `corral-lead`/`corral-orchestrator`/`corral-spawn`/`corral-status`/`corral-teardown` 的依赖。模板列表（带 `--dir` 时除外）和所有模板写操作也需要它。编辑 Codex 模板还需 `codex debug models`。安装时缺少这些工具可以继续，在最后汇报。
 - 当前目录应是目标项目的主 checkout，不是 linked worktree。
 
 ## 2. 安装稳定副本
@@ -70,33 +70,25 @@
 1. 在项目主仓分别打开将使用的 Agent，由用户确认目录信任。不要用 `hc send` 代替：它会自动确认 Codex 的信任框。各角色的权限与已知风险见 `README.md` 的“Agent 权限与沙箱”。
 2. 按 `README.md` 的“开始一批任务”启动 Orchestrator，用一个小 ticket 试跑派发、核验、快进与清理。
 
-## 可选：手动安装 hc 示例模板
+## 可选：维护 hc 模板
 
-这一步独立于项目接入，`install.sh` 不安装模板。只有用户明确要求时，才在宿主会话的维护窗口操作。修改本地模板会影响所有项目下一次使用同名模板的派发。批次内的 agent 不安装或修改模板。
+`corral-templates` 在宿主会话独立运行，无需项目接入。`install.sh` 只安装命令链接。修改模板会影响所有项目下一次使用同名模板的派发。批次内的 agent 禁止运行 `install-examples`、`edit`、`set`。Lead 仅在用户明确要求、所有项目都没有活跃批次并暂停新派发时执行这些写操作。
 
-1. 确认所有项目都没有活跃批次，暂停新派发。查看 `hc ls --json`，查询失败、结果无法解析、仍有带 `corral.batch` 或 `corral.role=orchestrator` 的 live 终端时停止。逐个核实无标签的 Codex 和 Claude 终端，无法确认空闲就停止。
-2. 在稳定副本根目录检查 [四个示例](templates/hc/)，确认下方目标目录（含软链指向）与 core 使用的目录一致。只补缺失文件，已有条目包括悬空软链都列为 `skip`，保留原样。
+先查看 [四个示例](templates/hc/)，核对目标目录和软链指向。默认写到 `${XDG_CONFIG_HOME:-$HOME/.config}/herdr-core/templates`，可在任一子命令后加 `--dir D` 指定目录。core 可能读取另一个目录，默认列表会提示同名命令差异。
 
 ```sh
-python3 - <<'PY'
-import os
-from pathlib import Path
-
-config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
-dest = config / "herdr-core/templates"
-dest.mkdir(parents=True, exist_ok=True)
-for role in ("implementer", "reviewer", "verifier", "advisor"):
-    source = Path("templates/hc") / (role + ".md")
-    data = source.read_bytes()
-    try:
-        with (dest / source.name).open("xb") as target:
-            target.write(data)
-    except FileExistsError:
-        print("skip", source.name)
-    else:
-        print("installed", source.name)
-PY
+corral-templates                         # 读 hc templates --json
+corral-templates --dir "$directory"      # 只读本地文件，不调用 hc
+corral-templates install-examples        # 只补缺失文件，列出跳过的条目（含悬空软链）
+corral-templates edit                    # 依次选模板、模型、effort，核对 command 差异后输入 yes
+corral-templates set "$name" model="$model" effort="$effort"
 ```
+
+三个写操作都会在写前运行 `hc ls --json`，用 `hc get --json` 核实缺少标签的 live 终端。检查失败或仍有带 `corral.batch` 或 `corral.role=orchestrator` 的 live 终端时停止。逐个核实列出的无 corral 标签的 Codex 和 Claude 终端，确认不涉及活跃批次后，`edit` 再输入一次 `yes`，`set` 和 `install-examples` 加 `--confirm-unlabeled`。该选项不能跳过批次检查。
+
+`set` 按文件名（去掉 `.md`）修改一个模板，至少指定一项。Codex 未指定模型时，设置 effort 须同时给模型，最终组合按 `codex debug models` 校验。Claude 支持 opus、sonnet 和默认模型，effort 可选 low、medium、high、xhigh、max。仅编辑能可靠解析的单行字面命令，复合命令、动态展开、重复或不支持的参数请手动核对。若包装器原样透传其余参数，可显式设置 `CORRAL_TEMPLATE_WRAPPERS=my-wrapper=codex`（多项用逗号分隔，右侧为 codex 或 claude）。
+
+`edit` 和 `set` 保留软链，按真实目标加锁，备份在 `~/.local/state/agent-corral/template-backups/`。写后只校验本地文件。校验失败时仅在链接及本次写入内容仍匹配时恢复，否则保留现场，按提示核对备份。请避免同时手动编辑。描述只同步末尾的 `［模型 effort］` 或旧格式 `［档位 x：模型 effort］`，其余文字请人工核对。
 
 用 `hc templates --json` 核对名称和命令，尤其是跳过的同名文件。示例使用 CLI 默认模型和 effort。有最低要求的票须在本地模板的 `command` 行明确指定，报告记录实际值，不可观察写 `unknown`。按 profile 预先授权报告目录和提交所需的 Git 目录（见 README「维护与排障」）。
 
@@ -113,7 +105,7 @@ PY
 在项目主 checkout 的根目录按顺序执行，命令要在删除接入声明之前运行：
 
 1. 运行 `~/.local/bin/corral-ref-guard uninstall`，它只删除与当前版本完全一致的 hook；不一致时 `BLOCK`，交给用户处理。
-2. 删除 `AGENTS.md` 中的 agent-corral 条目，以及 `docs/agents/workflow-profile.md` 和 `docs/agents/orchestration.md` 中的 `agent-corral: enabled`。两个文件都要检查，漏掉一个，写入型命令就仍然可用。
+2. 删除 `AGENTS.md` 中的 agent-corral 条目，以及 `docs/agents/workflow-profile.md` 和 `docs/agents/orchestration.md` 中的 `agent-corral: enabled`。两个文件都要检查，漏掉一个，项目写入命令就仍然可用。
 3. 经授权提交这些改动。
 
 ### 从电脑上移除

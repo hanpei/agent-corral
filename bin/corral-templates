@@ -1,0 +1,523 @@
+#!/usr/bin/env python3
+"""List hc templates or maintain them explicitly from a host session."""
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+
+def query(*args):
+    result = subprocess.run(args, capture_output=True, text=True)
+    if result.returncode:
+        raise ValueError(f"{' '.join(args)} exit={result.returncode}: {result.stderr or result.stdout}")
+
+    def unique(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError(f"duplicate key from {args[0]}")
+        return obj
+
+    obj = json.loads(result.stdout, object_pairs_hook=unique)
+    if args == ("codex", "debug", "models") and isinstance(obj, list):
+        return {"models": obj}
+    if not isinstance(obj, dict) or "error" in obj:
+        raise ValueError(f"invalid response from {' '.join(args)}: {obj}")
+    return obj
+
+
+def rows(key, *args):
+    values = query(*args).get(key)
+    if not isinstance(values, list) or not all(isinstance(x, dict) for x in values):
+        raise ValueError(f"invalid {key} from {' '.join(args)}")
+    return values
+
+
+def template_path(directory, name):
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]*", name):
+        raise ValueError(f"unsafe template name: {name!r}")
+    return directory / (name + ".md")
+
+
+def frontmatter(data):
+    lines = data.decode("utf-8").splitlines(keepends=True)
+    if lines and lines[0].rstrip("\r\n") == "---":
+        fields = {}
+        for i, line in enumerate(lines[1:], 1):
+            if line.rstrip("\r\n") == "---":
+                if "command" in fields:
+                    return lines, fields
+                break
+            if not line.strip() or line.startswith("#"):
+                continue
+            match = re.fullmatch(r"([\w-]+):[ \t]*(.*?)[ \t]*", line.rstrip("\r\n"))
+            if not match or match[1] in fields or not match[2]:
+                break
+            fields[match[1]] = (i, match[2])
+    raise ValueError("invalid or unsupported template frontmatter")
+
+
+# Match complete literal words. Do not evaluate shell syntax or reconstruct argv.
+WORD = re.compile(r"""(?:[a-zA-Z0-9_./,:=+@%-]+|'[^']*'|"[^"$\x60\\]*")+""")
+VALUE = r"[A-Za-z0-9._-]+"
+EFFORT = "model_reasoning_effort"
+CLAUDE = {name: ["low", "medium", "high", "xhigh", "max"] for name in ("opus", "sonnet")}
+
+
+def tokenize(command):
+    tokens = []
+    pos = 0
+    if any(c in command for c in "\r\n\0"):
+        raise ValueError("invalid command")
+    while pos < len(command):
+        if command[pos] in " \t":
+            pos += 1
+            continue
+        word = WORD.match(command, pos)
+        if not word or (word.end() < len(command) and command[word.end()] not in " \t"):
+            raise ValueError("unsupported shell syntax")
+        tokens.append((word[0], pos))
+        pos = word.end()
+    return tokens
+
+
+def provider(program):
+    if not re.fullmatch(r"[A-Za-z0-9_./+@-]+", program) or program.startswith("-"):
+        raise ValueError(f"unsupported program: {program}")
+    name = program.rsplit("/", 1)[-1]
+    if name in ("codex", "claude"):
+        return name
+    wrappers = {}
+    for entry in os.getenv("CORRAL_TEMPLATE_WRAPPERS", "").split(","):
+        if not entry:
+            continue
+        key, _, vendor = entry.partition("=")
+        if not re.fullmatch(VALUE, key) or vendor not in ("codex", "claude") or key in wrappers:
+            raise ValueError("invalid CORRAL_TEMPLATE_WRAPPERS")
+        wrappers[key] = vendor
+    if name not in wrappers:
+        raise ValueError(f"unknown program: {program}")
+    return wrappers[name]
+
+
+def parse(command):
+    tokens = tokenize(command)
+    i = 0
+
+    def take():
+        nonlocal i
+        if i >= len(tokens):
+            raise ValueError("missing program or argument")
+        word, start = tokens[i]
+        i += 1
+        return word, start
+
+    program, start = take()
+    env = False
+    while True:
+        if not env and program == "env":
+            env = True
+        elif not re.match(r"[a-zA-Z_]\w*=", program):
+            break
+        program, start = take()
+    vendor = provider(program)
+    insert = start + len(program)
+    values, spans, permissions = {}, {}, []
+    flags = {"--model": "model"}
+    if vendor == "codex":
+        flags.update({"-m": "model", "-s": "sandbox", "--sandbox": "sandbox",
+                      "-a": "approval", "--ask-for-approval": "approval"})
+    else:
+        flags.update({"--effort": "effort", "--permission-mode": "permission"})
+
+    while i < len(tokens):
+        word, start = take()
+        flag, equals, value = word.partition("=")
+        if vendor == "codex" and word == "--no-daemon":
+            continue
+        if vendor == "claude" and flag in ("--allowedTools", "--disallowedTools", "--allowed-tools",
+                                           "--disallowed-tools"):
+            rules = [value] if equals and value else []
+            while not equals and i < len(tokens) and not tokens[i][0].startswith("-"):
+                rules.append(take()[0])
+            if not rules or any(not re.match(r"""['"]*[A-Za-z]""", rule) for rule in rules):
+                raise ValueError(f"missing or ambiguous rules for {flag}")
+            permissions.extend([flag, *rules])
+            continue
+        if vendor == "codex" and word.startswith("-c"):
+            if word == "-c":
+                value, start = take()
+            else:
+                prefix = 3 if word.startswith("-c=") else 2
+                value, start = word[prefix:], start + prefix
+            if value.startswith("'") and value.endswith("'"):
+                value, start = value[1:-1], start + 1
+            config, sep, value = value.partition("=")
+            if not sep or not re.fullmatch(r"[a-zA-Z_][\w.-]*", config) or not value:
+                raise ValueError("unsupported -c assignment")
+            start += len(config) + 1
+            if config.startswith(("model.", EFFORT + ".")):
+                raise ValueError(f"ambiguous config key: {config}")
+            if config not in ("model", EFFORT):
+                continue
+            key = "model" if config == "model" else "effort"
+        elif flag in flags:
+            key = flags[flag]
+            if equals:
+                start += len(flag) + 1
+            else:
+                value, start = take()
+        else:
+            raise ValueError(f"unsupported argument: {word}")
+        quotes = "'" if key in ("model", "effort") else "'\""
+        if len(value) >= 2 and value[0] in quotes and value[-1] == value[0]:
+            value, start = value[1:-1], start + 1
+        if not re.fullmatch(VALUE, value) or value.startswith("-") or key in values:
+            raise ValueError(f"invalid or repeated {key}")
+        values[key] = value
+        spans[key] = (start, start + len(value))
+        if key not in ("model", "effort"):
+            permissions.append(f"{key}={value}")
+    return vendor, insert, values, spans, permissions
+
+
+def local_command(path):
+    if not stat.S_ISREG(path.stat().st_mode):
+        raise ValueError(f"not a regular file: {path}")
+    return frontmatter(path.read_bytes())[1]["command"][1]
+
+
+def listing(directory, offline):
+    print("name\tvendor\tmodel\teffort\tpermissions")
+    if offline:
+        entries = []
+        for path in sorted(directory.iterdir()):
+            if path.suffix != ".md":
+                continue
+            try:
+                entries.append(dict(name=path.stem, command=local_command(path)))
+            except (ValueError, OSError) as e:
+                entries.append(dict(name=path.stem, error=str(e)))
+    else:
+        entries = rows("templates", "hc", "templates", "--json")
+    for entry in entries:
+        name, command = entry.get("name"), entry.get("command")
+        if entry.get("error") is not None or not isinstance(command, str):
+            print(name, "error", entry.get("error") or "missing command", sep="\t")
+            continue
+        try:
+            vendor, _, values, _, permissions = parse(command)
+        except ValueError:
+            print(name, "unknown", command, sep="\t")
+        else:
+            print(name, vendor, values.get("model", "default"), values.get("effort", "default"),
+                  " ".join(permissions) or "default", sep="\t")
+        if not offline:
+            try:
+                local = local_command(template_path(directory, name))
+            except FileNotFoundError:
+                continue
+            except (ValueError, OSError) as e:
+                print(f"{name}: {e}", file=sys.stderr)
+            else:
+                if local != command:
+                    print(f"{name}: hc core 读取的可能是另一个目录", file=sys.stderr)
+
+
+def maintenance(interactive, confirmed):
+    active, unlabeled = [], []
+    for row in rows("terminals", "hc", "ls", "--json"):
+        addr = row.get("address")
+        if (not isinstance(addr, str) or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", addr)
+                or row.get("state") not in ("live", "finished")):
+            raise ValueError(f"invalid terminal: {row}")
+        if row["state"] == "finished":
+            continue
+        detail = row
+        if "labels" not in row:
+            detail = query("hc", "get", "--json", addr)
+            if detail.get("address") != addr or detail.get("state") != "live":
+                raise ValueError(f"cannot verify live terminal {addr}")
+        labels = detail.get("labels")
+        if not isinstance(labels, dict) or not all(isinstance(v, str) for v in labels.values()):
+            raise ValueError(f"cannot verify labels for {addr}")
+        if "corral.batch" in labels or labels.get("corral.role") == "orchestrator":
+            active.append(f"{addr} {labels}")
+            continue
+        if any(k.startswith("corral.") for k in labels):
+            continue
+        agents = []
+        for info in (row, detail):
+            status = info.get("status")
+            app = status.get("app") if isinstance(status, dict) else None
+            for agent in (info.get("agent"), app):
+                if agent is not None and not isinstance(agent, str):
+                    raise ValueError(f"invalid agent for {addr}")
+                if agent:
+                    agents.append(agent)
+        if not agents:
+            raise ValueError(f"cannot identify agent for {addr}")
+        for agent in agents:
+            if agent in ("codex", "claude", "claude-code"):
+                unlabeled.append(f"{addr} {agent}")
+                break
+    if active:
+        raise ValueError("active corral terminals:\n" + "\n".join(active))
+    if unlabeled:
+        print("Live agents without corral labels:", *unlabeled, sep="\n", file=sys.stderr)
+        if interactive:
+            confirmed = input("Confirm these are outside active batches (yes): ") == "yes"
+        if not confirmed:
+            raise ValueError("unconfirmed live agents" + ("" if interactive else ": use --confirm-unlabeled"))
+
+
+def catalog(vendor):
+    if vendor == "claude":
+        return CLAUDE
+    models = {}
+    for row in rows("models", "codex", "debug", "models"):
+        slug, levels = row.get("slug"), row.get("supported_reasoning_levels")
+        if (not isinstance(slug, str) or not slug or slug in models or not isinstance(levels, list)
+                or not all(isinstance(level, dict) and isinstance(level.get("effort"), str) for level in levels)):
+            raise ValueError("invalid codex debug models catalog")
+        models[slug] = [level["effort"] for level in levels]
+    return models
+
+
+def choose(title, options):
+    if not options:
+        raise ValueError(f"no choices available for {title}")
+    for number, option in enumerate(options, 1):
+        print(f"{number}. {option}")
+    index = int(input(f"{title}: "))
+    if not 1 <= index <= len(options):
+        raise ValueError(f"invalid {title} choice")
+    return options[index - 1]
+
+
+def update(command, assignments):
+    vendor, insert, values, spans, _ = parse(command)
+    models = catalog(vendor)
+    changes = {}
+    if assignments is None:
+        model = choose("model", list(models))
+        changes = {"model": model, "effort": choose("effort", models[model])}
+    else:
+        for arg in assignments:
+            key, _, value = arg.partition("=")
+            if key not in ("model", "effort") or key in changes:
+                raise ValueError(f"invalid or repeated setting: {arg}")
+            changes[key] = value
+    for value in changes.values():
+        if not re.fullmatch(VALUE, value) or value.startswith("-"):
+            raise ValueError(f"invalid value: {value!r}")
+    values.update(changes)
+    if vendor == "codex" and "model" not in values:
+        raise ValueError("specify model together with effort for codex")
+    model = values.get("model", "default")
+    effort = values.get("effort", "default")
+    if vendor == "claude" and model == "default":
+        levels = CLAUDE["opus"]
+    elif model in models:
+        levels = models[model]
+    else:
+        raise ValueError(f"unknown {vendor} model: {model}")
+    if "effort" in values and effort not in levels:
+        raise ValueError(f"unsupported {vendor} effort for {model}: {effort}")
+
+    prefixes = ({"model": "-m ", "effort": f"-c {EFFORT}="} if vendor == "codex"
+                else {"model": "--model ", "effort": "--effort "})
+    additions = ""
+    edits = []
+    for key, prefix in prefixes.items():
+        if key in changes:
+            if key in spans:
+                edits.append((*spans[key], changes[key]))
+            else:
+                additions += " " + prefix + changes[key]
+    for start, end, value in sorted(edits, reverse=True):
+        command = command[:start] + value + command[end:]
+    return command[:insert] + additions + command[insert:], f"［{model} {effort}］"
+
+
+def prepare(data, assignments):
+    lines, fields = frontmatter(data)
+    index, old = fields["command"]
+    command, annotation = update(old, assignments)
+    before = lines[index]
+    lines[index] = before.replace(old, command, 1)
+    if "description" in fields:
+        i, description = fields["description"]
+        pattern = rf"［(?:档位 [^［］：]+：)?{VALUE} {VALUE}］$"
+        updated = re.sub(pattern, annotation, description)
+        lines[i] = lines[i].replace(description, updated, 1)
+        print("描述里可能还有模型名，需人工核对", file=sys.stderr)
+    if assignments is None:
+        print("-" + before.rstrip("\r\n"))
+        print("+" + lines[index].rstrip("\r\n"))
+        if input("Write this change (yes): ") != "yes":
+            raise ValueError("cancelled")
+    return "".join(lines).encode("utf-8"), command
+
+
+def identity(path):
+    # Include links in directory components and indirect links, even when a
+    # retargeting would still resolve to the same file.
+    target = path.resolve(strict=True)
+    if not target.is_file():
+        raise ValueError(f"not a regular file: {path}")
+    links = []
+    pending = list(reversed(path.absolute().parts))
+    current = Path()
+    while pending:
+        part = pending.pop()
+        current = current.parent if part == ".." else current / part
+        info = current.lstat()
+        if stat.S_ISLNK(info.st_mode):
+            if len(links) >= 64:
+                raise ValueError("too many symbolic links")
+            dest = os.readlink(current)
+            links.append((current, info.st_dev, info.st_ino, info.st_ctime_ns, dest))
+            pending.extend(reversed(Path(dest).parts))
+            current = current.parent
+    if current != target:
+        raise ValueError(f"template path changed: {path}")
+    return target, links
+
+
+def digest(data):
+    return hashlib.sha256(data).digest()
+
+
+def checked(path, original, expected):
+    try:
+        current = identity(path)
+    except (OSError, RuntimeError, ValueError) as e:
+        raise ValueError(f"template path changed or inaccessible: {path}: {e}") from e
+    if current != original:
+        raise ValueError(f"template link changed: {path}")
+    data = original[0].read_bytes()
+    if digest(data) != expected:
+        raise ValueError(f"template content changed: {path}")
+    return data
+
+
+def replace_checked(path, original, expected, data):
+    target = original[0]
+    with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as tmp:
+        staged = Path(tmp.name)
+        try:
+            tmp.write(data)
+            tmp.flush()
+            os.fchmod(tmp.fileno(), stat.S_IMODE(target.stat().st_mode))
+            os.fsync(tmp.fileno())
+            tmp.close()
+            checked(path, original, expected)
+            os.replace(staged, target)
+        finally:
+            staged.unlink(missing_ok=True)
+
+
+def save(path, original, old, new, command):
+    state = Path.home() / ".local/state/agent-corral"
+    locks = state / "locks"
+    locks.mkdir(mode=0o700, parents=True, exist_ok=True)
+    lock_path = locks / digest(os.fsencode(original[0])).hex()
+    old_hash, new_hash = digest(old), digest(new)
+    with lock_path.open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError(f"template is locked: {original[0]}") from None
+        checked(path, original, old_hash)
+        backups = state / "template-backups"
+        backups.mkdir(mode=0o700, parents=True, exist_ok=True)
+        backup = backups / f"{path.stem}.{time.time_ns()}.md"
+        with backup.open("xb") as file:
+            os.fchmod(file.fileno(), 0o600)
+            file.write(old)
+            file.flush()
+            os.fsync(file.fileno())
+        replace_checked(path, original, old_hash, new)
+        try:
+            data = checked(path, original, new_hash)
+            if frontmatter(data)[1]["command"][1] != command:
+                raise ValueError("incorrect command")
+        except (ValueError, OSError, RuntimeError) as error:
+            try:
+                restored = backup.read_bytes()
+                if digest(restored) != old_hash:
+                    raise ValueError("backup changed")
+                replace_checked(path, original, new_hash, restored)
+            except (ValueError, OSError, RuntimeError) as conflict:
+                raise ValueError(f"validation failed: {error}; rollback blocked: {conflict}; backup: {backup}") from error
+            raise ValueError(f"validation failed: {error}; restored from {backup}") from error
+        print(f"updated {path} (backup: {backup})")
+
+
+def install_examples(directory):
+    source = Path(__file__).resolve().parents[1] / "templates/hc"
+    directory.mkdir(parents=True, exist_ok=True)
+    for role in ("implementer", "reviewer", "verifier", "advisor"):
+        path = template_path(directory, role)
+        # Publish only complete files. link never replaces an existing entry,
+        # including a broken symlink or a concurrent install.
+        with tempfile.NamedTemporaryFile(dir=directory) as tmp:
+            tmp.write((source / path.name).read_bytes())
+            tmp.flush()
+            try:
+                os.link(tmp.name, path)
+            except FileExistsError:
+                print("skip", path.name)
+            else:
+                print("installed", path.name)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--dir", type=Path, help="list files offline instead of querying hc")
+    actions = parser.add_subparsers(dest="action")
+    for action in ("edit", "set", "install-examples"):
+        sub = actions.add_parser(action, allow_abbrev=False)
+        sub.add_argument("--dir", type=Path, default=argparse.SUPPRESS)
+        if action != "edit":
+            sub.add_argument("--confirm-unlabeled", action="store_true",
+                             help="acknowledge unlabelled live agents outside batches")
+        if action == "set":
+            sub.add_argument("name")
+            sub.add_argument("settings", nargs="+", metavar="model=...|effort=...")
+    args = parser.parse_args()
+    config = Path(os.getenv("XDG_CONFIG_HOME") or Path.home() / ".config")
+    directory = args.dir or config / "herdr-core/templates"
+    if not args.action:
+        listing(directory, args.dir is not None)
+        return
+    if args.action == "install-examples":
+        maintenance(False, args.confirm_unlabeled)
+        install_examples(directory)
+        return
+    interactive = args.action == "edit"
+    if interactive:
+        name = choose("template", sorted(p.stem for p in directory.iterdir() if p.suffix == ".md"))
+    else:
+        name = args.name
+    path = template_path(directory, name)
+    original = identity(path)
+    old = original[0].read_bytes()
+    new, command = prepare(old, None if interactive else args.settings)
+    maintenance(interactive, not interactive and args.confirm_unlabeled)
+    save(path, original, old, new, command)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, OSError, RuntimeError, EOFError) as error:
+        sys.exit(f"BLOCK: {error}")

@@ -35,6 +35,8 @@ linked() { # every command links to this copy
 
 "$copy/install.sh" >/dev/null && linked
 "$copy/install.sh" >/dev/null && linked
+[[ -x $bin/corral-templates && $(readlink "$bin/corral-templates") == "$copy/bin/corral-templates" ]] ||
+    fail "missing corral-templates link"
 
 # Arguments are exact; a typo must not install or uninstall.
 blocked usage "$copy/install.sh" --remove

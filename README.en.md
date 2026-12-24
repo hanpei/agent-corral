@@ -14,11 +14,11 @@ If ~/.local/share/agent-corral does not exist, clone https://github.com/hanpei/a
 
 This has your agent download and run code from this repo, so feel free to read [`INSTALL.md`](INSTALL.md) (in Chinese) first. The agent checks requirements, runs the tests, installs the commands, and fills in the config for your project. Before committing files or installing the Git hook, it shows you the changes and asks for approval.
 
-- **Requirements**: macOS / Unix with `git`, `bash`, `python3`, and `shasum`, plus `~/.local/bin` on `PATH`. Registering a Lead, starting an Orchestrator, spawning and tearing down workers, and checking batch status also require `hc` (`herdr-core`).
-- **What it touches**: It only adds `corral-*` symlinks to `~/.local/bin/`, never overwriting existing files or changing dotfiles or global config. Mutating commands work only in explicitly opted-in projects.
+- **Requirements**: macOS / Unix with `git`, `bash`, `python3`, and `shasum`, plus `~/.local/bin` on `PATH`. Registering a Lead, starting an Orchestrator, spawning and tearing down workers, and checking batch status also require `hc` (`herdr-core`). Template listing (unless using `--dir`) and all template writes require `hc`. Editing Codex templates also requires `codex debug models`.
+- **What it touches**: It only adds `corral-*` symlinks to `~/.local/bin/`, never overwriting existing files or changing dotfiles or global config. Commands that modify a project work only in explicitly opted-in projects.
 - **What the hook does**: It guards against linked worktrees accidentally moving `main` or `integration/*`; **it is an accident guard, not a security boundary**.
 
-To install manually, follow the same `INSTALL.md`. The [four sample hc roles](templates/hc/) are optional. [Install them explicitly](INSTALL.md#可选手动安装-hc-示例模板) during a maintenance window with no active batches in any project. Changes to a local template affect the next dispatch using that name in every project.
+To install manually, follow the same `INSTALL.md`. The [four sample hc roles](templates/hc/) are optional. [Install them explicitly](INSTALL.md#可选维护-hc-模板) with `corral-templates install-examples` during a maintenance window with no active batches in any project. Template maintenance requires no project opt-in. Agents in a batch must never run `install-examples`, `edit` or `set`. The Lead may run them in a host session during that window only at your explicit request. Changes to a local template affect the next dispatch using that name in every project.
 
 ## Start a Batch
 
@@ -104,6 +104,7 @@ Known risks:
 | `corral-lead` | Yes | Register the current Herdr terminal as the project's Lead and tell the running Orchestrator where to send reports. |
 | `corral-orchestrator` | Yes | From the main checkout, start this project's Orchestrator with fixed flags, refuse duplicates, wait until ready, and optionally send it the approved-work file path and verify delivery. |
 | `corral-spawn` | Yes | Validate contract & base SHA, create worktree, atomically write JSON, and launch/verify a worker via `hc` (terminal name `<batch>-<task>-<attempt>`; `--no-worktree` is for reviewers/verifiers only); `--resend` resends an undelivered first message once. |
+| `corral-templates` | No | List hc templates (`--dir D` reads local files offline). During host maintenance, use `edit` for a menu, `set` to change one template or `install-examples` to add missing examples. |
 | `corral-status` | No | Compare batch records with Git and `hc` without changing resources. List each discrepancy to reconcile. |
 | `corral-verify` | No | Check that a checkout root in this repository is at the full candidate SHA, with no pending Git operation or local changes (ignored files allowed). |
 | `corral-scope` | No | Validate `Allowed paths:` in a contract, check that `base..candidate` stays in scope (with a WARN for deletions and an empty diff), or check with `--disjoint` that parallel tickets' paths do not overlap. |
@@ -114,7 +115,7 @@ Known risks:
 
 `corral-orchestrator` and `corral-spawn` normalize terminal names to at most 32 characters, preserving the full worker `-<attempt>` suffix. If no valid name fits, they warn and launch once without `--name`. Only a clear name collision (`name_taken`) on a named launch triggers one unnamed retry. They never retry if an address was returned or the launch outcome is unclear.
 
-Run `--help` on `corral-lead`, `corral-orchestrator`, `corral-spawn` and `corral-teardown` for flags. See [`workflow.md`](workflow.md) for other usage.
+Run `--help` on `corral-lead`, `corral-orchestrator`, `corral-spawn`, `corral-templates` and `corral-teardown` for flags. See [`workflow.md`](workflow.md) for other usage.
 
 ## External Workspace
 

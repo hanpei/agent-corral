@@ -14,11 +14,11 @@
 
 这段话会让 agent 下载并运行本仓库的代码，可以先看一遍 [`INSTALL.md`](INSTALL.md)。agent 会检查依赖、跑通测试、安装命令，并根据项目情况填好配置。提交文件和安装 Git hook 之前，它会先给你看改动并征求同意。
 
-- **依赖**：macOS / Unix，`git`、`bash`、`python3`、`shasum`，`~/.local/bin` 在 `PATH` 中。登记 Lead、启动 Orchestrator、派发和回收 worker、查询批次状态还需要 `hc`（`herdr-core`）。
-- **影响范围**：只在 `~/.local/bin/` 添加 `corral-*` 软链，不覆盖已有文件，不改 dotfiles 或全局配置。写入型命令只对显式接入的项目生效。
+- **依赖**：macOS / Unix，`git`、`bash`、`python3`、`shasum`，`~/.local/bin` 在 `PATH` 中。登记 Lead、启动 Orchestrator、派发和回收 worker、查询批次状态还需要 `hc`（`herdr-core`）。模板列表（带 `--dir` 时除外）和所有模板写操作也需要 `hc`，编辑 Codex 模板还需 `codex debug models`。
+- **影响范围**：只在 `~/.local/bin/` 添加 `corral-*` 软链，不覆盖已有文件，不改 dotfiles 或全局配置。项目写入命令只对显式接入的项目生效。
 - **hook 的作用**：防止 linked worktree 误动 `main` 与 `integration/*`；**它是防误操作护栏，不是安全边界**。
 
-想手动安装，也按 `INSTALL.md` 操作。[四个 hc 角色示例](templates/hc/) 可选，需在所有项目均无活跃批次的维护窗口按 [安装说明](INSTALL.md#可选手动安装-hc-示例模板) 显式安装。修改本地模板会影响所有项目下一次使用同名模板的派发。
+想手动安装，也按 `INSTALL.md` 操作。[四个 hc 角色示例](templates/hc/) 可选，需在所有项目均无活跃批次的维护窗口按 [安装说明](INSTALL.md#可选维护-hc-模板) 用 `corral-templates install-examples` 显式安装。模板维护独立于项目接入。批次内的 agent 禁用 `install-examples`、`edit`、`set`，Lead 仅在用户明确要求时于上述窗口在宿主会话执行。修改本地模板会影响所有项目下一次使用同名模板的派发。
 
 ## 开始一批任务
 
@@ -104,6 +104,7 @@ corral-orchestrator --worktrees /path/to/worktrees/my-project --message-file <�
 | `corral-lead` | 是 | 将当前 Herdr 终端登记为项目 Lead，通知运行中的 Orchestrator 改用新地址汇报。 |
 | `corral-orchestrator` | 是 | 在主 checkout 用固定参数启动本项目的 Orchestrator，查重、等就绪，可选发送需求文件路径并核实送达。 |
 | `corral-spawn` | 是 | 校验合同与 base SHA，建 worktree，原子记 JSON 并经 `hc` 派发与核验 worker（终端名 `<batch>-<task>-<attempt>`；`--no-worktree` 仅限 reviewer/verifier）；`--resend` 为首消息未送达的任务补发一次。 |
+| `corral-templates` | 否 | 列出 hc 模板（`--dir D` 离线读取）。在宿主维护窗口用 `edit` 交互修改、`set` 指定单个模板或 `install-examples` 补装缺少的示例。 |
 | `corral-status` | 否 | 只读核对本批任务记录与 Git、`hc` 实况，逐项列出需要对账的差异。 |
 | `corral-verify` | 否 | 核对本仓 checkout 根目录的 HEAD 与候选完整 SHA，检查未完成的 Git 操作和工作区改动（允许 ignored 文件）。 |
 | `corral-scope` | 否 | 校验合同 `Allowed paths:`，核对 `base..candidate` 改动是否在允许路径内（删除与空 diff 给出 WARN），或用 `--disjoint` 核对并行票路径互不相交。 |
@@ -114,7 +115,7 @@ corral-orchestrator --worktrees /path/to/worktrees/my-project --message-file <�
 
 `corral-orchestrator` 和 `corral-spawn` 会规范化终端名，最多保留 32 个字符，保留完整的 `-<attempt>` 后缀。无法生成合法名时提示并直接无名启动一次。只有带名启动明确因重名（`name_taken`）失败时才去掉 `--name` 重试一次。已返回地址或启动结果不明时不重试。
 
-`corral-lead`、`corral-orchestrator`、`corral-spawn`、`corral-teardown` 用 `--help` 查参数，其余用法见 [`workflow.md`](workflow.md)。
+`corral-lead`、`corral-orchestrator`、`corral-spawn`、`corral-templates`、`corral-teardown` 用 `--help` 查参数，其余用法见 [`workflow.md`](workflow.md)。
 
 ## 仓外工作目录
 
