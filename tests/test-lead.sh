@@ -115,6 +115,20 @@ else:
     sys.exit("unexpected hc command: " + str(args))
 ''')
 mock.chmod(0o755)
+app = root / "herdr-app"
+app.write_text('''#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+path = Path(os.environ["MOCK"])
+data = json.loads(path.read_text())
+data.setdefault("app_calls", []).append(sys.argv[1:])
+path.write_text(json.dumps(data))
+if data.get("app_fail") == sys.argv[1]:
+    sys.exit("no open window")
+if sys.argv[1] == "ls":
+    print(json.dumps(dict(recent=[], spaces=[dict(tabs=[dict(id="tb1", name=data["tab"])])])))
+''')
+app.chmod(0o755)
 
 
 def git(*args, cwd=repo):
@@ -153,6 +167,31 @@ def run(verdict, name, terms, *args, cwd=repo, extra_env=None, **mock):
 
 
 me = lambda **labels: term(**{"herdr.space": "sp1", **labels})
+
+
+def renamed(data):
+    return [c[-1] for c in data.get("app_calls", []) if c[:2] == ["do", "tab.rename"]]
+
+
+tabbed = lambda created=42, **labels: {**me(**{"herdr.tab": "tb1", **labels}), "created_ms": created}
+out, data = run("PASS", "tab-unnamed", dict(t20=tabbed()), tab="2")
+[word] = renamed(data)
+assert re.fullmatch(r"Lead [A-Z][a-z]+", word) and f"tab renamed: {word}" in out
+assert data["app_calls"][-1] == ["do", "tab.rename", "--id", "tb1", "--name", word]
+# The same Lead keeps its word, a new terminal in the same tab gets another.
+assert not renamed(run("PASS", "tab-same-lead", dict(t20=tabbed(**role("lead"))), tab=word)[1])
+[new] = renamed(run("PASS", "tab-new-lead", dict(t20=tabbed(43)), tab=word)[1])
+assert new != word
+assert renamed(run("PASS", "tab-plain-lead", dict(t20=tabbed()), tab="Lead")[1]) == [word]
+for name in ("fix login", "Lead notes"):
+    assert not renamed(run("PASS", "tab-user-name", dict(t20=tabbed()), tab=name)[1])
+for step in ("ls", "do"):
+    out, data = run("PASS", "tab-app-failure", dict(t20=tabbed()), tab="2", app_fail=step)
+    assert "tab not renamed: no open window" in out
+    assert data["terms"]["t20"]["labels"]["corral.role"] == "lead"
+assert "app_calls" not in run("PASS", "tab-none", dict(t20=me()))[1]
+out, data = run("CONFIRM", "tab-confirm", dict(t20=tabbed(), t1=me(**role("lead"))), tab="2")
+assert "app_calls" not in data
 
 orphan = term(parent="t1", **role("orchestrator"))
 for registered, observed, changed, refused in (

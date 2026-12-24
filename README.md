@@ -32,6 +32,7 @@
 - 每次通知前（含重试）重新核对 Orchestrator 身份，按最新状态用 `hc send --if idle` 或 `hc send --if working`。状态不符时 BLOCK，不输入、不写标签。投递结果不明时先读终端，不盲目重发。若通知已送达但写入 `corral.lead` 失败，重跑会重复通知。
 - `done` 无法条件发送，只等待并重新检查，与明确未输入后的重试共用 `--timeout`（默认 30 秒，设为 0 不等待）。超时 BLOCK。若一直是 `done`，请先确认终端安全，让它回到 `idle` 或 `working` 后再登记。信任或权限框由你处理。
 - **手工启动的 Orchestrator** 没有项目标签，以 `STATE.md` 中的 Lead 为准。由你在 Lead 会话确认地址并记入 `STATE.md`。找不到带标签的 Orchestrator 时，登记仍会 PASS 并提示。重启后，新 Lead 要核实已知地址仍属于本批正在运行的手工终端，读终端确认安全，按上述状态条件手动用 `hc send` 告知新地址，确认送达并核实 Orchestrator 已更新 `STATE.md`。身份或投递不明时先停下核实，不猜地址、不强发。
+- 登记成功后，Lead 所在标签页改名为 `Lead <单词>`（如 `Lead Falcon`）。同一终端的单词不变，换 Lead 后通常会换一个，便于察觉。只改未命名的标签页、`Lead` 和此前自动起的名字，不覆盖你起的其他名字。改名失败只提示，不影响登记。
 - 默认只提示可显示的 Orchestrator。运行 `corral-lead --show` 可将它放到单独的标签页。若 Lead 缺少 `herdr.space`、Orchestrator 已有 `herdr.space` 或其父终端仍在运行，登记照常完成并说明未显示的原因。**关闭该标签页会结束终端**，要收回请用 `herdr-app do terminal.park --terminal <地址>`。
 
 **交接与回执**。Orchestrator 只执行自身 `corral.lead` 标签所指地址的指令，照收 worker 报告，将其他指令转告当前 Lead 核实。收到换为 X 的通知，用 `hc ls` 和 `hc get` 核对 X 是本项目唯一存活的 `corral.role=lead` 且自身 `corral.lead` 等于 X。一致后复核并更新 `STATE.md`，回执 X。若标签未同步，稍等后最多再查一次。仍不一致则记录差异并暂停接受新指令，已授权工作继续。联系不上 Lead 时记下待决事项，推进不受阻的票。关键授权和范围变化及时写入 `STATE.md`。

@@ -12,6 +12,11 @@ import sys
 import time
 from pathlib import Path
 
+WORDS = ("Atlas Aurora Blaze Bolt Cobalt Comet Condor Cosmos Cypher Delta Drift Echo Eclipse Ember Falcon Flux "
+         "Frost Galaxy Ghost Glacier Halo Harbor Hawk Helix Horizon Hydra Ion Jaguar Jade Kestrel Kraken Lynx "
+         "Lunar Matrix Maverick Meteor Mirage Nebula Neon Nova Obsidian Onyx Orbit Orion Phantom Phoenix Pixel Prism "
+         "Pulsar Quasar Quartz Raven Rogue Saber Sierra Solar Spark Storm Titan Vector Vertex Viper Vortex Zenith").split()
+
 
 def git(*args):
     return subprocess.check_output(["git", *args], text=True).strip()
@@ -356,6 +361,30 @@ def register(repo, address, timeout, show, current, checked=None):
     return notes
 
 
+def name_tab(address, labels, created_ms):
+    """Name the Lead's tab "Lead <word>". The word stays with a terminal, so a new one shows a new Lead."""
+    tab = labels.get("herdr.tab")
+    if not tab:
+        return []
+    digest = hashlib.sha256(f"{address}@{created_ms}".encode()).hexdigest()
+    name = f"Lead {WORDS[int(digest, 16) % len(WORDS)]}"
+
+    def app(*args):
+        return subprocess.run(["herdr-app", *args], capture_output=True, text=True, timeout=5, check=True).stdout
+
+    # Cosmetic: a closed window or missing app must not fail a finished registration.
+    try:
+        old = next(t["name"] for s in json.loads(app("ls"))["spaces"] for t in s["tabs"] if t["id"] == tab)
+        # Unnamed tabs are listed by position. Keep any name the user chose.
+        if old == name or not (old.isdecimal() or old == "Lead" or old in [f"Lead {w}" for w in WORDS]):
+            return []
+        app("do", "tab.rename", "--id", tab, "--name", name)
+    except (OSError, ValueError, LookupError, TypeError, AttributeError, StopIteration,
+            subprocess.SubprocessError) as error:
+        return [f"tab not renamed: {getattr(error, 'stderr', None) or error or 'tab not found'}".strip()]
+    return [f"tab renamed: {name}"]
+
+
 def lead(repo, args):
     address = args.terminal
     current = candidate(repo, address)
@@ -367,6 +396,7 @@ def lead(repo, args):
         if args.replace is not None:
             raise ValueError("no other running Lead to replace")
         notes = register(repo, address, args.timeout, args.show, current)
+        notes += name_tab(address, *current[1:])
         print(f"PASS lead {address}", *notes, sep="\n")
         return
 
@@ -378,6 +408,7 @@ def lead(repo, args):
     except (OSError, ValueError) as error:
         raise ValueError(f"old Lead {old} closed, new Lead {address} not registered; "
                          f"verify delivery and rerun plain corral-lead when safe: {error}") from error
+    notes += name_tab(address, *current[1:])
     print(f"PASS lead {address} (replaced {old}, closed; ended: {', '.join(ended) or 'none'})", *notes, sep="\n")
 
 
