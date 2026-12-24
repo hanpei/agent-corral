@@ -52,6 +52,8 @@ elif args[0] == "label":
     t = args[2]
     if t not in terms:
         missing(t)
+    if t == data.get("fail_label"):
+        done(dict(error=dict(kind="unavailable", message="label write failed")), 5)
     for kv in args[3:]:
         k, v = kv.split("=", 1)
         if v:
@@ -64,6 +66,8 @@ elif args[0] == "send":
         data["unsettled"] -= 1
         if data.get("reused"):
             terms[args[2]]["created_ms"] += 1
+        if "retry_state" in data:
+            terms[args[2]]["status"]["state"] = data["retry_state"]
         done(dict(error=data.get("error", dict(kind="unavailable", hint="nothing was typed; retry"))), 5)
     data["sent"].append(args[-2:])
     done(data.get("send", dict(started=True, status="working", turn=3)))
@@ -87,8 +91,8 @@ r = str(repo)
 role = lambda name: {"corral.role": name, "corral.repo": r}
 
 
-def term(state="live", parent=None, **labels):
-    return dict(state=state, parent=parent, labels=labels, created_ms=42)
+def term(state="live", parent=None, status_state="idle", **labels):
+    return dict(state=state, parent=parent, labels=labels, created_ms=42, status=dict(state=status_state))
 
 
 def run(verdict, name, terms, *args, cwd=repo, extra_env=None, **mock):
@@ -108,6 +112,9 @@ me = lambda **labels: term(**{"herdr.space": "sp1", **labels})
 # another one started, a second Lead.
 out, data = run("BLOCK", "no-terminal", dict(t20=me()), extra_env=dict(HC_TERMINAL_ID=""))
 assert "no terminal" in out and data["calls"] == []
+state.write_text(json.dumps(dict(calls=[], sent=[], terms=dict(t20=me(), t5=term(**role("orchestrator"))))))
+abbreviated = subprocess.run([command, "--sh"], cwd=repo, env=env, capture_output=True, text=True)
+assert abbreviated.returncode == 2 and not json.loads(state.read_text())["calls"], abbreviated
 out, data = run("BLOCK", "disabled", dict(t20=me()), cwd=other)
 assert "not enabled" in out and data["calls"] == []
 out, data = run("BLOCK", "linked", dict(t20=me()), cwd=root / "linked")
@@ -119,6 +126,13 @@ assert "started by t9" in out and not any(c[0] == "label" for c in data["calls"]
 out, data = run("BLOCK", "two-leads", dict(t20=me(), t11=term(**role("lead"))))
 assert "t11" in out and "the user decides" in out and data["terms"]["t20"]["labels"] == {"herdr.space": "sp1"}
 assert not any(c[0] in ("label", "send") for c in data["calls"])
+for labels in ({"corral.role": "worker"}, {"corral.role": ""}, role("orchestrator"),
+               {"corral.batch": ""}, {"corral.task": ""}, {**role("lead"), "corral.task": "A"},
+               {"corral.role": "lead", "corral.repo": "/elsewhere"}):
+    terms = dict(t20=me(**labels), t5=term(**role("orchestrator")))
+    out, data = run("BLOCK", "conflicting-labels", terms)
+    assert "t20" in out and data["terms"] == terms
+    assert not any(c[0] in ("label", "send") for c in data["calls"])
 with open(repo / ".git" / "corral-lead.lock", "w") as lock:
     fcntl.flock(lock, fcntl.LOCK_EX)
     out, data = run("BLOCK", "locked", dict(t20=me()))
@@ -136,40 +150,71 @@ out, data = run("PASS", "alone", dict(t20=me(), t1=term(state="finished", **role
 assert out.strip() == "PASS lead t20" and data["sent"] == []
 assert data["terms"]["t20"]["labels"] == {"herdr.space": "sp1", **role("lead")}
 
-# An Orchestrator left behind by a closed Lead is told the new address and gets its own tab.
+# Without an old Lead, omit the entire parenthetical in both places.
+out, data = run("PASS", "no-old-lead", dict(t20=me(), t5=term(**role("orchestrator"))))
+assert data["sent"] == [["t5", "The Lead is now t20. Send every report with hc send t20 "
+                               "and record the new Lead address in STATE.md."]]
+assert "now reports here" in out and "(was" not in out
+
+# An orphan is notified by default, but only --show gives it its own tab.
 orphan = term(parent="t1", **role("orchestrator"))
+out, data = run("BLOCK", "delivered-label-failed", dict(t20=me(), t5=orphan), "--show", fail_label="t5")
+assert "delivered" in out and "corral.lead" in out and "rerun" in out and "duplicate" in out
+assert "hc label t5 exit=5" in out and "label write failed" in out
+assert len(data["sent"]) == 1 and data["terms"]["t5"] == orphan
+for status in (None, "idle", {}, dict(state=None), dict(state="unknown"), dict(state="blocked"), dict(state="error")):
+    unready = dict(orphan, status=status)
+    out, data = run("BLOCK", "not-ready", dict(t20=me(), t5=unready))
+    assert "read the terminal" in out and "trust or permission dialogs to the user" in out
+    assert not any(c[0] in ("send", "label") and c[2] == "t5" for c in data["calls"])
+    assert data["terms"]["t5"] == unready
+out, data = run("BLOCK", "not-ready-on-retry", dict(t20=me(), t5=orphan), unsettled=1, retry_state=None)
+assert "read the terminal" in out and "trust or permission dialogs to the user" in out
+assert sum(c[0] == "send" for c in data["calls"]) == 1 and not data["sent"]
+assert data["terms"]["t5"]["labels"] == orphan["labels"]
 out, data = run("BLOCK", "unknown-orchestrator-parent", dict(t20=me(), t5=orphan), fail_get="t1")
 assert not data["sent"] and data["terms"]["t5"] == orphan
-out, data = run("PASS", "orphan", dict(t20=me(), t1=term(state="finished"), t5=orphan), unsettled=1)
+out, data = run("PASS", "default-hidden", dict(t20=me(), t5=orphan))
+assert len(data["sent"]) == 1 and data["terms"]["t5"]["labels"] == {**role("orchestrator"), "corral.lead": "t20"}
+assert "--show" in out and "closing that tab ends its terminal" in out
+assert "herdr-app do terminal.park --terminal t5" in out
+out, data = run("PASS", "again-hidden", data["terms"])
+assert "already reports here" in out and "--show" in out
+assert not any(c[0] in ("label", "send") for c in data["calls"])
+out, data = run("PASS", "show-after-notify", data["terms"], "--show")
+assert not data["sent"] and data["terms"]["t5"]["labels"]["herdr.space"] == "sp1"
+assert [c for c in data["calls"] if c[0] == "label"] == [["label", "--json", "t5", "herdr.space=sp1"]]
+out, data = run("PASS", "orphan", dict(t20=me(), t1=term(state="finished"), t5=orphan),
+                "--show", unsettled=1, retry_state="done")
 assert data["sent"] == [["t5", "The Lead is now t20 (was t1). Send every report with hc send t20 "
                                "and record the new Lead address in STATE.md."]], data["sent"]
 assert sum(c[0] == "send" for c in data["calls"]) == 2  # one refused while settling, then sent
 labels = data["terms"]["t5"]["labels"]
 assert labels["corral.lead"] == "t20" and labels["herdr.space"] == "sp1", labels
-assert "now reports here (was t1)" in out and "closing that tab ends it" in out
+assert "now reports here (was t1)" in out and "closing that tab ends its terminal" in out
 assert "herdr-app do terminal.park --terminal t5" in out
 actions = [c[0] for c in data["calls"] if c[0] == "send" or (c[0] == "label" and c[2] == "t5")]
 assert actions[:3] == ["send", "send", "label"], actions
 
 # Running it again changes nothing. A removed parent also counts as ended.
-out, data = run("PASS", "again", data["terms"])
+out, data = run("PASS", "again", data["terms"], "--show")
 assert "already reports here" in out and data["sent"] == []
 assert not any(c[0] in ("label", "send") for c in data["calls"]), data["calls"]
 out, data = run("PASS", "removed-parent", dict(t20=me(), t5=term(parent="t1", **role("orchestrator"),
-                                                                **{"corral.lead": "t20"})))
+                                                                **{"corral.lead": "t20"})), "--show")
 assert not data["sent"] and data["terms"]["t5"]["labels"]["herdr.space"] == "sp1"
 out, data = run("PASS", "legacy-parent", dict(t20=me(), t5=term(parent="t20", **role("orchestrator"))))
 assert not data["sent"] and not any(c[0] == "label" and c[2] == "t5" for c in data["calls"])
 
 # A live parent controls visibility even when the recorded Lead is a different terminal.
-out, data = run("PASS", "replace", dict(t20=me(), t9=term(), t5=term(parent="t9", **role("orchestrator"),
-                                                                     **{"corral.lead": "t8"})))
+working = term(parent="t9", status_state="working", **role("orchestrator"), **{"corral.lead": "t8"})
+out, data = run("PASS", "replace", dict(t20=me(), t9=term(), t5=working), "--show")
 assert data["sent"][0][0] == "t5" and "(was t8)" in data["sent"][0][1]
 assert data["terms"]["t5"]["labels"]["corral.lead"] == "t20"
 assert "herdr.space" not in data["terms"]["t5"]["labels"] and "own tab" not in out
 
 # Without a Herdr space label there is no tab to join.
-out, data = run("PASS", "no-space", dict(t20=term(), t5=term(parent="t1", **role("orchestrator"))))
+out, data = run("PASS", "no-space", dict(t20=term(), t5=term(parent="t1", **role("orchestrator"))), "--show")
 assert "herdr.space" not in data["terms"]["t5"]["labels"] and data["terms"]["t5"]["labels"]["corral.lead"] == "t20"
 
 # A refused message leaves the Orchestrator's recorded Lead unchanged.

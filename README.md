@@ -14,7 +14,7 @@
 
 这段话会让 agent 下载并运行本仓库的代码，可以先看一遍 [`INSTALL.md`](INSTALL.md)。agent 会检查依赖、跑通测试、安装命令，并根据项目情况填好配置。提交文件和安装 Git hook 之前，它会先给你看改动并征求同意。
 
-- **依赖**：macOS / Unix，`git`、`bash`、`python3`、`shasum`，`~/.local/bin` 在 `PATH` 中；派发和回收 worker 还需要 `hc`（`herdr-core`）。
+- **依赖**：macOS / Unix，`git`、`bash`、`python3`、`shasum`，`~/.local/bin` 在 `PATH` 中。登记 Lead、启动 Orchestrator、派发和回收 worker、查询批次状态还需要 `hc`（`herdr-core`）。
 - **影响范围**：只在 `~/.local/bin/` 添加 `corral-*` 软链，不覆盖已有文件，不改 dotfiles 或全局配置。写入型命令只对显式接入的项目生效。
 - **hook 的作用**：防止 linked worktree 误动 `main` 与 `integration/*`；**它是防误操作护栏，不是安全边界**。
 
@@ -23,6 +23,11 @@
 ## 开始一批任务
 
 在已接入的项目里开一个 agent 作 **Lead**，你只和它对话。每次新开或重开会话，让 Lead 在项目主 checkout 运行 `corral-lead`。你也可以自行将稳定副本的 [`skills/corral-lead`](skills/corral-lead) 目录软链到所用 agent 的 skills 目录下，保留目录名 `corral-lead`，用该 skill 登记（Claude Code 中为 `/corral-lead`）。
+
+请用自己打开的终端登记。已有其他角色、批次或任务标签的终端，以及其他项目的 Lead，都不能登记。重复登记同一项目时，已指向你的 Orchestrator 不会再收到通知。
+
+- 每次通知前（含重试）只接受 Orchestrator 的 `status.state` 为 `idle`、`done` 或 `working`。未就绪时先读终端，信任或权限框交你处理。若通知已送达但写入 `corral.lead` 失败，重跑会重复通知。
+- 父终端已结束或不存在时，若能显示 Orchestrator，默认只给出提示。需要单独的标签页时运行 `corral-lead --show`。**关闭该标签页会结束终端**，要收回请用 `herdr-app do terminal.park --terminal <地址>`。
 
 用下面的模板把需求发给 Lead。
 

@@ -96,6 +96,7 @@ base=<full-sha>
   - 必需操作、外部路径或需扩权的拒绝一律报 BLOCK 并附命令/输出，不重试、不绕沙箱。
 - **交接与长消息**：长消息写到 `messages/`，`hc send` 只发绝对路径并检查送达。除归档记录外，`STATE.md` 由人工维护，剩余约 25% 上下文时在安全 checkpoint 记录 refs、活跃任务/JSON、授权、待决/阻断与报告；新会话先运行 `corral-status --run-dir "$run"` 对账，防重复派发。
 - **Lead 重启**：新开或重开 Lead 会话后，在项目主 checkout 运行 `corral-lead`（或使用 `corral-lead` skill）。Orchestrator 收到新地址后更新 `STATE.md`，向最近登记的 Lead 汇报。若 `hc send` 因 Lead 终端已结束而失败，记入 `STATE.md`，等待新 Lead 登记，不另找终端。
+  - Orchestrator 未就绪时先读终端，信任或权限框交用户。若通知已送达但登记地址写入失败，重跑会重复通知。仅在用户要求显示时加 `--show`，按提示用 `terminal.park` 收回，关闭标签页会结束终端。
 
 ## 附录：小合同与 STATE.md 骨架
 

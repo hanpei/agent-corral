@@ -14,7 +14,7 @@ If ~/.local/share/agent-corral does not exist, clone https://github.com/hanpei/a
 
 This has your agent download and run code from this repo, so feel free to read [`INSTALL.md`](INSTALL.md) (in Chinese) first. The agent checks requirements, runs the tests, installs the commands, and fills in the config for your project. Before committing files or installing the Git hook, it shows you the changes and asks for approval.
 
-- **Requirements**: macOS / Unix with `git`, `bash`, `python3`, and `shasum`, plus `~/.local/bin` on `PATH`; spawning and tearing down workers also needs `hc` (`herdr-core`).
+- **Requirements**: macOS / Unix with `git`, `bash`, `python3`, and `shasum`, plus `~/.local/bin` on `PATH`. Registering a Lead, starting an Orchestrator, spawning and tearing down workers, and checking batch status also require `hc` (`herdr-core`).
 - **What it touches**: It only adds `corral-*` symlinks to `~/.local/bin/`, never overwriting existing files or changing dotfiles or global config. Mutating commands work only in explicitly opted-in projects.
 - **What the hook does**: It guards against linked worktrees accidentally moving `main` or `integration/*`; **it is an accident guard, not a security boundary**.
 
@@ -23,6 +23,11 @@ To install manually, follow the same `INSTALL.md`.
 ## Start a Batch
 
 Open one agent in an opted-in project as the **Lead**. You only talk to the Lead. Each time you start or reopen a Lead session, have it run `corral-lead` from the project's main checkout. To register via a skill instead, symlink the stable copy's [`skills/corral-lead`](skills/corral-lead) directory into your agent's skills directory under the name `corral-lead` (invoke it as `/corral-lead` in Claude Code).
+
+Register from a terminal you opened yourself. Terminals tagged with another role, a batch or a task, and Leads for other projects cannot register. Registering again for the same project skips notifications to Orchestrators that already report to you.
+
+- Before each notification, including retries, the Orchestrator's `status.state` must be `idle`, `done` or `working`. If it is not ready, the Lead reads the terminal and leaves trust or permission dialogs to you. If delivery succeeds but writing `corral.lead` fails, rerunning will duplicate the notification.
+- If the parent terminal has ended or is missing and the Orchestrator can be shown, the default is to print a hint. Run `corral-lead --show` to open it in its own tab. **Closing that tab ends the terminal.** Hide it with `herdr-app do terminal.park --terminal <address>`.
 
 Use this template to send your request to the Lead.
 
