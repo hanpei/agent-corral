@@ -61,14 +61,16 @@ def run_terminal(name, *args):
 
 def not_typed(result):
     # hc refuses a send to an agent whose output has not settled, without typing anything.
+    if result.stdout.strip() and result.stderr.strip():
+        return False
     try:
         error = json.loads(result.stderr or result.stdout)
     except json.JSONDecodeError:
         return False
-    error = error.get("error") if isinstance(error, dict) else None
+    error = error.get("error") if isinstance(error, dict) and error.keys() == {"error"} else None
     hint = error.get("hint") if isinstance(error, dict) else None
     return (isinstance(error, dict) and error.get("kind") == "unavailable"
-            and isinstance(hint, str) and "nothing was typed" in hint)
+            and isinstance(hint, str) and hint.split(";", 1)[0].strip() == "nothing was typed")
 
 
 def hc(*args, result=None):
@@ -82,6 +84,27 @@ def hc(*args, result=None):
     if not isinstance(data, dict):
         raise ValueError(f"hc {args[0]} returned unexpected output")
     return data
+
+
+def check_caller(repo, parent):
+    caller = os.environ.get("HC_TERMINAL_ID")
+    if not caller or caller != parent:
+        raise ValueError("--parent must match the calling terminal (HC_TERMINAL_ID)")
+    leads = hc("ls", "--json", "--label", "corral.role=lead", "--label", f"corral.repo={repo}").get("terminals")
+    if not isinstance(leads, list) or (leads and (
+            len(leads) != 1 or not isinstance(leads[0], dict)
+            or leads[0].get("address") != caller or leads[0].get("state") != "live")):
+        raise ValueError(f"cannot verify {caller} as this project's only running Lead")
+    detail = hc("get", "--json", caller)
+    labels = detail.get("labels")
+    if (detail.get("address") != caller or detail.get("state") != "live"
+            or type(detail.get("created_ms")) is not int or not isinstance(labels, dict)):
+        raise ValueError(f"cannot verify calling terminal {caller}")
+    registered = labels.get("corral.role") == "lead" and labels.get("corral.repo") == str(repo)
+    if registered != bool(leads):
+        raise ValueError("Lead labels changed before launch")
+    if not leads:
+        print("No registered Lead for this project. Recommended: run corral-lead first.", file=sys.stderr)
 
 
 def main():
@@ -100,7 +123,7 @@ def main():
                for f in (repo / "docs/agents" / n for n in ("workflow-profile.md", "orchestration.md"))):
         raise ValueError("agent-corral not enabled in this project")
     if not a.parent:
-        raise ValueError("no parent terminal: run inside Herdr or pass --parent")
+        raise ValueError("no parent terminal: run inside Herdr")
     if not os.path.isabs(a.worktrees):
         raise ValueError("--worktrees must be an absolute path")
     if not math.isfinite(a.timeout) or a.timeout < 0:
@@ -115,12 +138,13 @@ def main():
 
     labels = {"corral.role": "orchestrator", "corral.repo": str(repo)}
     label_args = [arg for k, v in labels.items() for arg in ("--label", f"{k}={v}")]
-    # Hold a lock from the duplicate check until the labelled terminal exists.
-    with open(common / "corral-orchestrator.lock", "w") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise ValueError("another corral-orchestrator is starting for this project") from None
+    # Keep registration and launch mutually exclusive until hc has created the labelled terminal.
+    with open(common / "corral-lead.lock", "a") as lead, open(common / "corral-orchestrator.lock", "a") as lock:
+        for handle, name in ((lead, "corral-lead"), (lock, "corral-orchestrator")):
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise ValueError(f"another {name} is active for this project") from None
         running = hc("ls", "--json", *label_args).get("terminals")
         if not isinstance(running, list) or not all(
                 isinstance(t, dict) and isinstance(t.get("address"), str) and t["address"] for t in running):
@@ -128,6 +152,7 @@ def main():
         if running:
             found = " ".join(t["address"] for t in running)
             raise ValueError(f"an Orchestrator is already running for this project: {found}")
+        check_caller(repo, a.parent)
         worktrees.mkdir(parents=True, exist_ok=True)
         name = terminal_name(f"orchestrator-{repo.name}")
         launch = run_terminal(name, "--cwd", str(repo), "--parent", a.parent, "--outlive-parent", "--no-notify",
@@ -188,7 +213,7 @@ def main():
                 break
             time.sleep(min(1, max(0, deadline - time.monotonic())))
         sent = hc("send", result=result)
-        if sent.get("started") is not True:
+        if sent.get("started") is not True or sent.get("sent", True) is not True or "error" in sent:
             raise ValueError(f"message to Orchestrator {address} not started: {sent}; read the terminal; "
                              "after the blocker is cleared, resend it once by hand")
     print(f"PASS orchestrator {address}")

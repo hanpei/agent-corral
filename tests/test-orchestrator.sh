@@ -22,7 +22,7 @@ env = dict(HOME=str(root), PATH=f"{root}:{os.environ['PATH']}", MOCK=str(state),
            GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1", HC_TERMINAL_ID="t9")
 mock = root / "hc"
 mock.write_text('''#!/usr/bin/env python3
-import json, os, re, sys
+import json, os, re, subprocess, sys
 from pathlib import Path
 data = json.loads(Path(os.environ["MOCK"]).read_text())
 calls = Path(os.environ["CALLS"])
@@ -30,11 +30,20 @@ log = json.loads(calls.read_text()) if calls.exists() else []
 args = sys.argv[1:]
 log.append(args)
 calls.write_text(json.dumps(log))
+if data.get("race") and ("corral.role=lead" in args or args[0] == "run"):
+    # A concurrent registration must fail before it even calls hc.
+    other = subprocess.run([data["race"]], capture_output=True, text=True, timeout=5)
+    assert other.returncode == 1 and "another corral-lead" in other.stderr, other
+    with open(os.environ["CALLS"] + ".race", "a") as record:
+        print(args[0], file=record)
 if args[0] == "ls":
     if data.get("ls_fail"):
         print("socket error", file=sys.stderr)
         sys.exit(7)
-    print(json.dumps(dict(hidden_finished=0, terminals=data["running"])))
+    rows = data["running"]
+    if "corral.role=lead" in args:
+        rows = [dict(address=t, state="live", status="idle", agent="codex") for t in data["leads"]]
+    print(json.dumps(dict(hidden_finished=0, terminals=rows)))
 elif args[0] == "run":
     if "--name" in args:
         name = args[args.index("--name") + 1]
@@ -53,13 +62,20 @@ elif args[0] == "run":
     print(json.dumps(dict(address=data.get("run_address", "t5"), agent="codex", cwd=os.getcwd(), parent="t9",
                           state="live", turn=0)))
 elif args[0] == "get":
+    if args[-1] != "t5":
+        labels = {"corral.role": "lead", "corral.repo": os.getcwd()} if args[-1] in data["leads"] else {}
+        caller = dict(address=args[-1], state="live", created_ms=10,
+                      status=dict(app="codex", state="idle"), labels=labels)
+        caller.update(data.get("caller", {}))
+        print(json.dumps(caller))
+        sys.exit(0)
     # Each get observes the next status and created_ms; the last one repeats.
     seq, created = data["statuses"], data["created"]
     status = seq.pop(0) if len(seq) > 1 else seq[0]
     created_ms = created.pop(0) if len(created) > 1 else created[0]
     Path(os.environ["MOCK"]).write_text(json.dumps(data))
     detail = dict(address="t5", state=data.get("state", "live"), labels=data["labels"],
-                  created_ms=created_ms, turn=sum(c[0] == "get" for c in log))
+                  created_ms=created_ms, turn=log.count(["get", "--json", "t5"]))
     if status != "missing":
         detail["status"] = dict(app="codex", state=status) if isinstance(status, str) else status
     print(json.dumps(detail))
@@ -96,7 +112,7 @@ message.write_text("Approved work.\n")
 
 def run(verdict, name, *args, cwd=repo, statuses=(None, "idle"), running=(), term="live",
         send=None, unsettled=0, extra_env=None, prefix="", **mock):
-    state.write_text(json.dumps({**dict(statuses=list(statuses), running=list(running), state=term,
+    state.write_text(json.dumps({**dict(leads=["t9"], statuses=list(statuses), running=list(running), state=term,
                                         unsettled=unsettled, created=[1],
                                         send=send or dict(started=True, status="idle", turn=0)), **mock}))
     calls.unlink(missing_ok=True)
@@ -107,10 +123,29 @@ def run(verdict, name, *args, cwd=repo, statuses=(None, "idle"), running=(), ter
     expected = 0 if verdict == "PASS" else 1
     assert result.returncode == expected, (name, result.returncode, output)
     assert output.startswith(f"{prefix}{verdict} orchestrator"), (name, output)
-    return output, json.loads(calls.read_text()) if calls.exists() else []
+    log = json.loads(calls.read_text()) if calls.exists() else []
+    if any(c[0] == "run" for c in log):
+        assert log[1:3] == [["ls", "--json", "--label", "corral.role=lead", "--label", f"corral.repo={repo}"],
+                            ["get", "--json", "t9"]], log
+        assert log[3][0] == "run", log
+        # The remaining assertions check the original launch and delivery sequence.
+        log = log[:1] + log[3:]
+    return output, log
 
 
 wt = ["--worktrees", str(worktrees)]
+for caller, parent, leads in (("", "t9", []), ("t8", "t9", ["t9"]), ("t9", "t8", ["t9"]),
+                              ("t8", "t8", ["t9"]), ("t8", "t9", []), ("t9", "t9", ["t9", "t8"])):
+    out, log = run("BLOCK", "caller", *wt, "--parent", parent,
+                   extra_env=dict(HC_TERMINAL_ID=caller), leads=leads)
+    assert not any(c[0] == "run" for c in log)
+for caller in (dict(state="finished"), dict(address="t8"), dict(created_ms=True), dict(labels={})):
+    out, log = run("BLOCK", "changed-identity", *wt, caller=caller)
+    assert not any(c[0] == "run" for c in log)
+out, log = run("PASS", "legacy", *wt, leads=[], statuses=("idle",))
+assert "run corral-lead first" in out
+out, log = run("PASS", "shared-lock", *wt, race=str(Path(command).with_name("corral-lead")))
+assert Path(str(calls) + ".race").read_text().splitlines() == ["ls", "run"]
 out, log = run("PASS", "ready", *wt, "--message-file", str(message))
 assert "PASS orchestrator t5" in out
 run_call = next(c for c in log if c[0] == "run")
@@ -175,6 +210,10 @@ out, log = run("BLOCK", "list-hint", *wt, "--message-file", str(message), status
                send_error=dict(error=dict(kind="unavailable", hint=["nothing was typed"])))
 assert [c[0] for c in log].count("send") == 1, log
 
+out, log = run("BLOCK", "unclear-delivery", *wt, "--message-file", str(message), statuses=("idle",),
+               unsettled=1, hint="cannot confirm nothing was typed")
+assert [c[0] for c in log].count("send") == 1, log
+
 out, log = run("BLOCK", "null-error", *wt, "--message-file", str(message), statuses=("idle",),
                unsettled=99, send_error=dict(error=None))
 assert "Traceback" not in out and [c[0] for c in log].count("send") == 1, log
@@ -235,6 +274,10 @@ kinds = [c[0] for c in log]
 assert kinds.count("wait") > 0 and kinds.count("get") == kinds.count("wait") + 1, log
 assert f"state=live status.state=working turn={kinds.count('get')}" in out, out
 assert "read the terminal" in out and "dialog" not in out, out
+
+out, log = run("BLOCK", "conflicting-delivery", *wt, "--message-file", str(message),
+               send=dict(started=True, sent=False))
+assert "not started" in out and [c[0] for c in log].count("send") == 1, log
 
 out, log = run("BLOCK", "not-started", *wt, "--message-file", str(message),
                send=dict(started=False, status="idle", turn=0))

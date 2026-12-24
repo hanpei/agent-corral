@@ -26,10 +26,18 @@
 
 请用自己直接打开的终端登记。子终端即使在父终端结束或移除后也不能登记。已有其他角色、批次或任务标签的终端，以及其他项目的 Lead，都不能登记。重复登记同一项目时，已指向你的 Orchestrator 不会再收到通知。
 
+- 已有其他 Lead 时，命令只输出 CONFIRM，列出直系子终端的存活性和全部会结束的后代。按实际级联字段判断，outlive-parent 分支保留。特别核对 working 中的操作。明确同意后才原样执行提示的 `corral-lead --replace <地址>@<created_ms> --affected <sha8>`。指纹取旧 Lead 和受影响后代按地址排序的（地址、created_ms、是否 working）的 SHA-256 前八位。成员、身份或 working 标志任一方向变化都需重新确认，idle 与 done 互换不影响指纹。
+- 替换前检查所有带标签的 Orchestrator 是否就绪，等待后复核。紧邻 `hc kill` 核对旧 Lead，但 kill 无原子条件，仍有极小竞争窗口。脚本不移除旧终端或清除其标签。`hc get` 确认结束后，先通知，再写 `corral.lead`，最后登记新 Lead。若登记失败，旧 Lead 已关闭，新 Lead 尚未登记。核实投递后重跑普通 `corral-lead`，再逐一复核并补齐回执。
 - 每次通知前（含重试）重新核对 Orchestrator 身份，按最新状态用 `hc send --if idle` 或 `hc send --if working`。状态不符时 BLOCK，不输入、不写标签。投递结果不明时先读终端，不盲目重发。若通知已送达但写入 `corral.lead` 失败，重跑会重复通知。
 - `done` 无法条件发送，只等待并重新检查，与明确未输入后的重试共用 `--timeout`（默认 30 秒，设为 0 不等待）。超时 BLOCK。若一直是 `done`，请先确认终端安全，让它回到 `idle` 或 `working` 后再登记。信任或权限框由你处理。
-- **手工启动的 Orchestrator** 没有项目标签。找不到带标签的 Orchestrator 时，登记仍会 PASS 并提示。重启后，新 Lead 要核实已知地址仍属于本批正在运行的手工终端，读终端确认安全，按上述状态条件手动用 `hc send` 告知新地址，确认送达并核实 Orchestrator 已更新 `STATE.md`。身份或投递不明时先停下核实，不猜地址、不强发。
+- **手工启动的 Orchestrator** 没有项目标签，以 `STATE.md` 中的 Lead 为准。由你在 Lead 会话确认地址并记入 `STATE.md`。找不到带标签的 Orchestrator 时，登记仍会 PASS 并提示。重启后，新 Lead 要核实已知地址仍属于本批正在运行的手工终端，读终端确认安全，按上述状态条件手动用 `hc send` 告知新地址，确认送达并核实 Orchestrator 已更新 `STATE.md`。身份或投递不明时先停下核实，不猜地址、不强发。
 - 默认只提示可显示的 Orchestrator。运行 `corral-lead --show` 可将它放到单独的标签页。若 Lead 缺少 `herdr.space`、Orchestrator 已有 `herdr.space` 或其父终端仍在运行，登记照常完成并说明未显示的原因。**关闭该标签页会结束终端**，要收回请用 `herdr-app do terminal.park --terminal <地址>`。
+
+**交接与回执**。Orchestrator 只执行自身 `corral.lead` 标签所指地址的指令，照收 worker 报告，将其他指令转告当前 Lead 核实。收到换为 X 的通知，用 `hc ls` 和 `hc get` 核对 X 是本项目唯一存活的 `corral.role=lead` 且自身 `corral.lead` 等于 X。一致后复核并更新 `STATE.md`，回执 X。若标签未同步，稍等后最多再查一次。仍不一致则记录差异并暂停接受新指令，已授权工作继续。联系不上 Lead 时记下待决事项，推进不受阻的票。关键授权和范围变化及时写入 `STATE.md`。
+
+PASS 仅表示登记成功。新 Lead 先读 `STATE.md`、需求文件和 `corral-status` 输出，必要时查旧会话。确认记录更新并收到所有 Orchestrator（含手工启动的）的回执后才能报告接管完成，自动发现为零也须核实。若旧 Lead 从未登记，首次迁移时核对已知旧 Lead 和 Orchestrator 地址，由你关闭旧会话或在 `STATE.md` 注明安排，并确认旧会话已停止承担 Lead 职责。
+
+关闭会中断终端程序，无法撤销在途或已发生的外部副作用，独立后台进程可能仍在。已持久化会话通常可恢复，未落盘上下文可能丢失。resume 视为新会话，不继承 Lead 权限。脚本无法阻止你从其他终端手工操作。
 
 用下面的模板把需求发给 Lead。
 
@@ -43,6 +51,8 @@
 ```sh
 corral-orchestrator --worktrees /path/to/worktrees/my-project --message-file <批准的需求文件>
 ```
+
+启动先取项目 Lead 锁，再取启动锁，持有到带标签的终端创建完毕。`--parent` 必须与实际调用者 `HC_TERMINAL_ID` 一致，有登记时还必须是本项目唯一存活的 Lead。无登记时允许启动并提示先运行 `corral-lead`。
 
 它用固定参数在 Herdr 中启动 Codex（终端名 `orchestrator-<项目目录名>`，`--no-daemon`，可写 worktree 根与 `.git`，Lead 退出后继续运行），等它就绪后发去需求文件的路径，输出 `PASS orchestrator <地址>`。重复启动、等待就绪超时、状态为 blocked/error 或需求未送达时，输出 BLOCK，不自动重发。超时会显示最后观测到的 `state`、`status.state` 和 `turn`。状态缺失时可能仍在初始化，也可能有对话框（Codex 信任框不报 blocked）。Lead 先读终端，把信任或权限对话框交你处理。确认需求未送达且阻碍已解除后，只补发一次。也可以自己先开好 Orchestrator（在项目根目录运行 `codex --no-daemon --add-dir <worktree 根> --add-dir "$PWD/.git"`），把它的终端地址（`hc ls --table`）告诉 Lead；这样启动的不会被查重识别。
 

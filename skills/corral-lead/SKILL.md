@@ -1,9 +1,11 @@
 ---
 name: corral-lead
-description: Register the current Herdr terminal as this project's Lead.
+description: Register the current Herdr terminal as this project's Lead only at the user's request.
 ---
 
-Run `corral-lead` from the project's main checkout and report the result to the user.
+Run `corral-lead` from the project's main checkout only when the user asks. Never guess arguments or retry automatically.
 Add `--show` only if the user asks to see the Orchestrator. Relay the `terminal.park` command and warn that closing the tab ends the terminal.
-If the Orchestrator is not ready, read its terminal and leave trust or permission dialogs to the user.
-On BLOCK, relay the error verbatim and stop. Do not kill terminals or work around the refusal.
+
+- On CONFIRM, relay the full output verbatim. Highlight every terminal that will end, especially working sessions. Closing interrupts their work and cannot undo in-flight side effects. Wait for explicit approval of this exact list before running the printed `corral-lead --replace <addr>@<created_ms> --affected <sha8>` command unchanged.
+- On BLOCK, relay the error verbatim and stop. A fresh CONFIRM requires fresh approval. Never kill terminals by hand or work around a refusal. If the Orchestrator is not ready or delivery is uncertain, read its terminal and leave trust or permission dialogs to the user.
+- On PASS, report registration and remind the user that the new Lead must first read STATE.md, the approved requirements and `corral-status` output, consulting the previous session if needed. Report handover complete only after verifying STATE.md and receiving all Orchestrator acknowledgements, including manual sessions.

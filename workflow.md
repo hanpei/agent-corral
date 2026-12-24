@@ -99,9 +99,14 @@ base=<full-sha>
   - 非必要 helper 被拒时直接放弃并记入报告；`pack-refs` 拒绝在主命令成功、保护 ref 未变且工作区符合预期时仅记录；`mise` 跟踪配置写拒绝在工具已成功装载时继续使用已验证工具链。
   - 必需操作、外部路径或需扩权的拒绝一律报 BLOCK 并附命令/输出，不重试、不绕沙箱。
 - **交接与长消息**：长消息写到 `messages/`，`hc send` 只发绝对路径并检查送达。除归档记录外，`STATE.md` 由人工维护，剩余约 25% 上下文时在安全 checkpoint 记录 refs、活跃任务/JSON、授权、待决/阻断与报告；新会话先运行 `corral-status --run-dir "$run"` 对账，防重复派发。
-- **Lead 重启**：新开或重开 Lead 会话后，在项目主 checkout 运行 `corral-lead`（或使用 `corral-lead` skill）。仅用户直接打开的终端可登记，父终端已结束或移除的子终端也不能登记。Orchestrator 收到新地址后更新 `STATE.md`，向最近登记的 Lead 汇报。若 `hc send` 因 Lead 终端已结束而失败，记入 `STATE.md`，等待新 Lead 登记，不另找终端。
+- **Lead 登记与替换**：仅在用户要求时，从用户直接打开的终端在项目主 checkout 运行 `corral-lead`（或使用同名技能）。父终端已结束或移除的子终端也不能登记。每次启动 `corral-orchestrator`，`--parent` 必须与实际调用者 `HC_TERMINAL_ID` 一致，有登记时还必须是本项目唯一存活的 Lead。无登记时提示先登记并兼容放行。启动先取项目 Lead 锁，再取启动锁，从身份核验持有到带标签的终端创建完毕。
+  - 已有其他 Lead 时原样转告 CONFIRM，特别指出 working 和所有会结束的终端。按实际父子关系和级联字段判断，outlive-parent 分支保留。用户明确同意后才原样执行提示的 `corral-lead --replace <地址>@<created_ms> --affected <sha8>`。指纹取目标及全部受影响后代按地址排序的（地址、created_ms、是否 working）的 SHA-256 前八位。成员、身份或 working 标志任一方向变化都要重新确认，idle 与 done 互换不影响指纹。不猜参数、不自动重试。
+  - 在项目锁内预检身份、级联和所有带标签 Orchestrator 的就绪状态，等待后复核。紧邻 `hc kill` 再查旧 Lead，仍有极小竞争窗口（kill 无原子条件）。只关闭，不移除或清标签。`hc get` 确认结束后，按普通流程先通知，再写 Orchestrator 的 `corral.lead`，最后登记新 Lead。若此时登记失败，旧 Lead 已关闭，新 Lead 尚未登记。核实投递后重跑普通 `corral-lead`，已指向新地址的不会再通知，须逐一复核并补齐回执。
   - 每次通知前（含重试）重新核对身份，按最新状态用 `hc send --if idle` 或 `hc send --if working`，状态不符时 BLOCK。`done` 只等待并复查，与明确未输入后的重试共用 `--timeout`（默认 30 秒，0 不等待），超时 BLOCK。长期停在 `done` 时，由用户确认终端安全并使其回到 `idle` 或 `working` 后再登记。未就绪或投递不明时先读终端，信任或权限框交用户。若通知已送达但写入 `corral.lead` 失败，重跑会重复通知。
-  - 找不到带本项目标签的 Orchestrator 时登记仍 PASS 并提示。手工启动的 Orchestrator 没有这些标签，新 Lead 须核实已知地址仍属于本批存活的手工终端，读终端确认安全，按上述状态条件手动用 `hc send` 告知新地址，确认送达并核实 Orchestrator 已更新 `STATE.md`。身份或投递不明时停下核实，不猜地址、不强发。
+  - Orchestrator 只执行自身 `corral.lead` 标签所指地址发来的指令，照收 worker 报告，其他指令作为待核实信息转告当前 Lead。收到 Lead 正在换为或已换为 X 的通知，用 `hc ls` 和 `hc get` 核对 X 是本项目唯一存活的 `corral.role=lead` 且自身 `corral.lead` 等于 X。一致后复核并更新 `STATE.md`，回执 X。标签可能尚未写完，稍等后最多再核对一次。仍不一致则暂停接受新指令，记下差异，已授权工作继续。联系不上 Lead 时把待决事项写进 `STATE.md`，继续不受阻的票，不另找终端。关键授权和范围变化及时记录。
+  - 找不到带本项目标签的 Orchestrator 时登记仍 PASS 并提示。手工启动且无标签的 Orchestrator 以 `STATE.md` 记录的 Lead 为准。用户在 Lead 会话确认地址，记入 `STATE.md`。新 Lead 核实已知地址仍属于本批存活的手工终端，读终端确认安全，按上述状态条件手动用 `hc send` 告知新地址，核实送达、记录更新和回执。身份或投递不明时停下核实，不猜地址、不强发。
+  - **接管完成**：PASS 仅表示登记成功。新 Lead 先读 `STATE.md`、需求文件和 `corral-status` 输出，必要时查旧会话。核实记录更新且所有 Orchestrator（含手工启动的）均已回执后才报告接管完成，自动发现为零不能代替核实。旧 Lead 从未登记时，首次迁移要核对已知旧 Lead 和 Orchestrator 地址，请用户关闭旧会话或在 `STATE.md` 注明安排，仍须用户确认旧会话已停止承担 Lead 职责。
+  - 关闭会中断终端程序，无法撤销在途或已发生的外部副作用，独立后台进程可能仍在。已持久化会话通常可恢复，未落盘上下文可能丢失。resume 视为新会话，不继承 Lead 权限。脚本无法阻止用户从其他终端手工操作。
   - 仅在用户要求显示时加 `--show`。Lead 缺少 `herdr.space`、Orchestrator 已有 `herdr.space` 或其父终端仍在运行时，登记照常完成并说明未显示的原因。显示后按提示用 `terminal.park` 收回，关闭标签页会结束终端。
 
 ## 附录：小合同与 STATE.md 骨架

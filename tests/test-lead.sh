@@ -4,9 +4,11 @@ set -euo pipefail
 project=$(cd "$(dirname "$0")/.." && pwd -P)
 exec python3 - "$project/bin/corral-lead" <<'PY'
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -39,8 +41,17 @@ def missing(t):
     done(dict(error=dict(kind="not_found", message=f"no terminal {t}")), 3)
 if args[0] == "ls":
     want = dict(args[i + 1].split("=", 1) for i, a in enumerate(args) if a == "--label")
-    done(dict(hidden_finished=0, terminals=[dict(address=t, state="live") for t, v in terms.items()
-         if v["state"] == "live" and all(v["labels"].get(k) == w for k, w in want.items())]))
+    rows = []
+    for t, v in terms.items():
+        if v["state"] != "live" or not all(v["labels"].get(k) == w for k, w in want.items()):
+            continue
+        status = v.get("status") if isinstance(v.get("status"), dict) else {}
+        row = dict(address=t, name=v.get("name"), state="live", status=status.get("state"),
+                   agent=status.get("app"), where=v["labels"].get("where"))
+        if v.get("parent") is not None:
+            row["parent"] = v["parent"]
+        rows.append(row)
+    done(dict(hidden_finished=0, terminals=rows))
 elif args[0] == "get":
     t = args[-1]
     if t == data.get("fail_get"):
@@ -51,7 +62,25 @@ elif args[0] == "get":
         terms[t]["status"]["state"] = data["observations"].pop(0)
         if data.get("reuse_after_done") and not data["observations"]:
             terms[t]["created_ms"] += 1
+    if data.get("drift"):
+        trigger, count, who, change = data["drift"]
+        if t == trigger and data["calls"].count(args) == count:
+            terms[who].update(change)
     done(dict(address=t, **terms[t]))
+elif args[0] == "kill":
+    t = args[-1]
+    if data.get("kill") == "fail":
+        done(dict(error=dict(kind="unavailable")), 5)
+    def finish(addr):
+        terms[addr]["state"] = "finished"
+        for child, v in terms.items():
+            if v.get("parent") == addr and v.get("die_with_parent", not v.get("outlive_parent")):
+                finish(child)
+    if data.get("kill") != "live":
+        finish(t)
+    if data.get("kill") == "reused":
+        terms[t]["created_ms"] += 1
+    done(dict(address=t))
 elif args[0] == "label":
     t = args[2]
     if t not in terms:
@@ -77,6 +106,8 @@ elif args[0] == "send":
             target["created_ms"] += 1
         if "retry_state" in data:
             target["status"]["state"] = data["retry_state"]
+        if data.get("mixed"):
+            print(json.dumps(dict(started=True)))
         done(dict(error=data.get("error", dict(kind="unavailable", hint="nothing was typed; retry"))), 5)
     data["sent"].append(args[-2:])
     done(data.get("send", dict(started=True, status="working", turn=3)))
@@ -101,7 +132,7 @@ role = lambda name: {"corral.role": name, "corral.repo": r}
 
 
 def term(state="live", parent=None, status_state="idle", **labels):
-    return dict(state=state, parent=parent, labels=labels, created_ms=42, status=dict(state=status_state))
+    return dict(state=state, parent=parent, labels=labels, created_ms=42, status=dict(app="codex", state=status_state))
 
 
 def run(verdict, name, terms, *args, cwd=repo, extra_env=None, **mock):
@@ -171,7 +202,7 @@ assert "started by t9" in out and not any(c[0] == "label" for c in data["calls"]
 for parent, others in (("t9", dict(t9=term(state="finished"))), ("t9", {}), ("", {}), (False, {}), ([], {})):
     out, data = run("BLOCK", "child-or-invalid-parent", dict(t20=me(parent=parent), **others))
     assert "t20" in out and data["calls"] == [["get", "--json", "t20"]]
-out, data = run("BLOCK", "two-leads", dict(t20=me(), t11=term(**role("lead"))))
+out, data = run("BLOCK", "two-leads", dict(t20=me(), t11=term(**role("lead")), t12=term(**role("lead"))))
 assert "t11" in out and "the user decides" in out and data["terms"]["t20"]["labels"] == {"herdr.space": "sp1"}
 assert not any(c[0] in ("label", "send") for c in data["calls"])
 for labels in ({"corral.role": "worker"}, {"corral.role": ""}, role("orchestrator"),
@@ -205,8 +236,8 @@ assert [c[2] for c in data["calls"] if c[0] == "label"] == ["t20"]
 
 # Without an old Lead, omit the entire parenthetical in both places.
 out, data = run("PASS", "no-old-lead", dict(t20=me(), t5=term(**role("orchestrator"))))
-assert data["sent"] == [["t5", "The Lead is now t20. Send every report with hc send t20 "
-                               "and record the new Lead address in STATE.md."]]
+assert data["sent"] == [["t5", "The Lead is changing to t20. Once the labels agree, "
+                               "review STATE.md and acknowledge with hc send t20."]]
 assert "now reports here" in out and "(was" not in out
 
 # An orphan is notified by default, but only --show gives it its own tab.
@@ -243,8 +274,8 @@ assert not data["sent"] and data["terms"]["t5"]["labels"]["herdr.space"] == "sp1
 assert [c for c in data["calls"] if c[0] == "label"] == [["label", "--json", "t5", "herdr.space=sp1"]]
 out, data = run("PASS", "orphan", dict(t20=me(), t1=term(state="finished"), t5=orphan),
                 "--show", unsettled=1, retry_state="done", observations=["idle", "idle", "done", "working"])
-assert data["sent"] == [["t5", "The Lead is now t20 (was t1). Send every report with hc send t20 "
-                               "and record the new Lead address in STATE.md."]], data["sent"]
+assert data["sent"] == [["t5", "The Lead is changing to t20 (was t1). Once the labels agree, "
+                               "review STATE.md and acknowledge with hc send t20."]], data["sent"]
 assert sum(c[0] == "send" for c in data["calls"]) == 2  # one refused while settling, then sent
 assert [c[3] for c in data["calls"] if c[0] == "send"] == ["idle", "working"]
 labels = data["terms"]["t5"]["labels"]
@@ -282,7 +313,8 @@ assert "not shown" in out and "already has herdr.space" in out
 assert data["terms"]["t5"]["labels"] == {**role("orchestrator"), "herdr.space": "sp2", "corral.lead": "t20"}
 
 # A refused message leaves the Orchestrator's recorded Lead unchanged.
-for response in ({}, dict(started=False), dict(started=1), dict(started="true")):
+for response in ({}, dict(started=False), dict(started=1), dict(started="true"),
+                 dict(started=True, sent=False), dict(started=True, error=dict(kind="unavailable"))):
     out, data = run("BLOCK", "not-started", dict(t20=me(), t5=orphan), send=response)
     assert "not started" in out and len(data["sent"]) == 1 and data["terms"]["t5"] == orphan
 for error in (None, dict(kind="unavailable", hint=["nothing was typed"]),
@@ -296,5 +328,104 @@ assert sum(c[0] == "send" for c in data["calls"]) == 1 and data["terms"]["t5"] =
 out, data = run("BLOCK", "reused", dict(t20=me(), t5=orphan), unsettled=1, reused=True)
 assert sum(c[0] == "send" for c in data["calls"]) == 1 and not data["sent"]
 assert data["terms"]["t5"]["labels"] == orphan["labels"]
+
+# Only hc get supplies creation times, tags and the actual cascade flags.
+old = dict(term(status_state="working", where="desk", **role("lead")), name="previous", created_ms=91)
+child = dict(term(parent="t11", **role("worker")), name="build", die_with_parent=True)
+grand = dict(term(parent="t2"), name="helper", outlive_parent=False, created_ms=43)
+survivor = dict(term(parent="t11", **role("orchestrator")), name="scheduler", die_with_parent=False)
+tree = dict(t20=me(), t11=old, t2=child, t3=grand, t5=survivor,
+            t6=dict(term(parent="t5"), die_with_parent=True), t7=term(parent="t11", state="finished"))
+
+
+def readonly(verdict, name, terms, *args, **opts):
+    out, data = run(verdict, name, terms, *args, **opts)
+    assert all(c[0] in ("ls", "get") for c in data["calls"]), data
+    if not opts:
+        assert data["terms"] == terms
+    return out
+
+
+def replacement(out):
+    return re.search(r"To replace: corral-lead (--replace t11@91 --affected [0-9a-f]{8})\b", out)[1].split()
+
+
+out = readonly("CONFIRM", "preview", tree)
+assert 't11 is the running Lead (codex, working, "desk", created 91)' in out
+assert "interrupt" in out and "cannot be undone" in out and "t7" not in out
+assert "t2 (build, idle, created 42)" in out and "t3 (helper, idle, created 43)" in out
+assert "t2 outlive-parent=no" in out and "t5 outlive-parent=yes" in out and "t6" not in out
+replace = replacement(out)
+records = [("t11", 91, True), ("t2", 42, False), ("t3", 43, False)]
+assert replace[-1] == hashlib.sha256(json.dumps(records).encode()).hexdigest()[:8]
+out = readonly("CONFIRM", "role-does-not-protect", dict(tree, t5=dict(survivor, die_with_parent=True)))
+assert "t5 outlive-parent=no" in out and "t6 (unnamed, idle, created 42)" in out
+out = readonly("CONFIRM", "no-children", dict(t20=me(), t11=old))
+assert "end too: none" in out
+readonly("BLOCK", "late-blocked", tree, *replace, observations=["idle"] * 4 + ["blocked"])
+out = readonly("BLOCK", "drift-while-waiting", tree, *replace, observations=["done"] * 3 + ["idle"],
+               drift=["t5", 4, "t3", dict(status=dict(state="working"))])
+assert "CONFIRM lead:" in out and replacement(out) != replace
+out, data = run("PASS", "close-first", tree, *replace)
+assert out.splitlines()[0] == "PASS lead t20 (replaced t11, closed; ended: t2, t3)"
+calls = data["calls"]
+i = calls.index(["kill", "--json", "t11"])
+assert calls[i-1] == calls[i+1] == ["get", "--json", "t11"]
+assert [c[0] for c in calls if c[0] not in ("get", "ls")] == ["kill", "send", "label", "label"]
+assert calls[-1][2] == "t20" and data["terms"]["t11"]["labels"] == old["labels"]
+assert all(data["terms"][t]["state"] == "finished" for t in ("t11", "t2", "t3"))
+assert data["terms"]["t5"]["labels"]["corral.lead"] == "t20" and data["terms"]["t6"]["state"] == "live"
+
+for name, changed in (("finished", dict(t11=dict(old, state="finished"))),
+                      ("multiple", dict(t9=term(**role("lead")))),
+                      ("ineligible", dict(t20=me(parent="t2"))),
+                      ("bad-created", dict(t3=dict(grand, created_ms=True))),
+                      ("bad-status", dict(t2=dict(child, status=None))),
+                      ("missing-flag", dict(t2=term(parent="t11"))),
+                      ("bad-flag", dict(t2=dict(child, die_with_parent=1))),
+                      ("contradictory", dict(t2=dict(child, outlive_parent=True))),
+                      ("blocked", dict(t5=dict(survivor, status=dict(state="blocked")))),
+                      ("done-timeout", dict(t5=dict(survivor, status=dict(state="done"))))):
+    readonly("BLOCK", name, dict(tree, **changed), *replace, "--timeout", "0")
+readonly("BLOCK", "self", tree, *replace, extra_env=dict(HC_TERMINAL_ID="t11"))
+readonly("BLOCK", "spoof", tree, *replace, "--terminal", "t20", extra_env=dict(HC_TERMINAL_ID="t11"))
+readonly("BLOCK", "missing-affected", tree, *replace[:2])
+readonly("BLOCK", "affected-only", tree, *replace[2:])
+for target, sig in (("previous@91", replace[-1]), ("t11@90", replace[-1]), ("t11@91", "deadbeef")):
+    out = readonly("BLOCK", "stale", tree, "--replace", target, "--affected", sig)
+    assert "CONFIRM lead:" in out and replacement(out) == replace
+for name, changed in (("added", dict(t4=dict(term(parent="t3"), die_with_parent=True))),
+                      ("reused", dict(t3=dict(grand, created_ms=44))),
+                      ("survives", dict(t2=dict(child, die_with_parent=False))),
+                      ("lead-stopped-working", dict(t11=dict(old, status=dict(state="idle")))),
+                      ("child-working", dict(t3=dict(grand, status=dict(state="working"))))):
+    changed_tree = dict(tree, **changed)
+    out = readonly("BLOCK", name, changed_tree, *replace)
+    assert "CONFIRM lead:" in out and replacement(out) != replace
+    back = readonly("BLOCK", name + "-back", tree, *replacement(out))
+    assert replacement(back) == replace
+done_tree = dict(tree, t11=dict(old, name="renamed"), t2=dict(child, status=dict(state="done")),
+                 t6=dict(tree["t6"], status=dict(state="working")))
+done_tree = dict(reversed(list(done_tree.items())))
+run("PASS", "idle-to-done-and-reordered", done_tree, *replace)
+for who, change in (("t11", dict(labels=role("worker"))), ("t11", dict(created_ms=92)),
+                    ("t20", dict(created_ms=99)), ("t5", dict(created_ms=99)),
+                    ("t3", dict(status=dict(state="working")))):
+    out = readonly("BLOCK", "drift", tree, *replace, drift=["t5", 2, who, change])
+    if who == "t3":
+        assert "CONFIRM lead:" in out
+readonly("BLOCK", "last-get", tree, *replace, drift=["t11", 2, "t11", dict(labels=role("worker"))])
+for mode in ("fail", "live", "reused"):
+    out, data = run("BLOCK", "kill-" + mode, tree, *replace, kill=mode)
+    assert [c[0] for c in data["calls"] if c[0] not in ("get", "ls")] == ["kill"]
+for failure in (dict(fail_label="t20"), dict(fail_label="t5"), dict(send={}), dict(unsettled=1, mixed=True),
+                dict(unsettled=1, error=dict(kind="unavailable", hint="delivery uncertain"))):
+    out, data = run("BLOCK", "after-close", tree, *replace, **failure)
+    assert "old Lead t11 closed" in out and "new Lead t20 not registered" in out and "corral-lead" in out
+    assert sum(c[0] == "send" for c in data["calls"]) == 1
+    assert data["terms"]["t20"] == tree["t20"]
+    out, recovered = run("PASS", "recover", data["terms"])
+    assert len(recovered["sent"]) == (0 if failure.get("fail_label") == "t20" else 1)
+    assert recovered["terms"]["t20"]["labels"]["corral.role"] == "lead"
 print("PASS corral-lead tests")
 PY
