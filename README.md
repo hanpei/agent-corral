@@ -26,7 +26,8 @@
 
 请用自己直接打开的终端登记。子终端即使在父终端结束或移除后也不能登记。已有其他角色、批次或任务标签的终端，以及其他项目的 Lead，都不能登记。重复登记同一项目时，已指向你的 Orchestrator 不会再收到通知。
 
-- 已有其他 Lead 时，命令只输出 CONFIRM，列出直系子终端的存活性和全部会结束的后代。按实际级联字段判断，outlive-parent 分支保留。特别核对 working 中的操作。明确同意后才原样执行提示的 `corral-lead --replace <地址>@<created_ms> --affected <sha8>`。指纹取旧 Lead 和受影响后代按地址排序的（地址、created_ms、是否 working）的 SHA-256 前八位。成员、身份或 working 标志任一方向变化都需重新确认，idle 与 done 互换不影响指纹。
+- 已有其他 Lead 时，先只读检查。身份和级联关系可核实时，CONFIRM 或 BLOCK 都列出直系子终端的存活性和全部会结束的后代。按实际级联字段判断，outlive-parent 分支保留。特别核对 working 中的操作。明确同意后才原样执行提示的 `corral-lead --replace <地址>@<created_ms> --affected <sha8>`。指纹取旧 Lead 和受影响后代按地址排序的（地址、created_ms、状态标志）的 SHA-256 前八位。状态分为 working、已报告的非 working、未知三类。成员、身份或状态类别变化都需重新确认，idle 与 done 互换不影响指纹。
+- 旧 Lead 的 `status=null` 可能表示尚未就绪或停在信任框，先由用户处理该终端。后代的 `status=null` 可能是普通程序未报告状态，清单逐个标为未知，确认关闭仍会结束它们。状态字段缺失或格式错误会阻断替换。带标签的 Orchestrator 仍须就绪。
 - 替换前检查所有带标签的 Orchestrator 是否就绪，等待后复核。紧邻 `hc kill` 核对旧 Lead，但 kill 无原子条件，仍有极小竞争窗口。脚本不移除旧终端或清除其标签。`hc get` 确认结束后，先通知，再写 `corral.lead`，最后登记新 Lead。若登记失败，旧 Lead 已关闭，新 Lead 尚未登记。核实投递后重跑普通 `corral-lead`，再逐一复核并补齐回执。
 - 每次通知前（含重试）重新核对 Orchestrator 身份，按最新状态用 `hc send --if idle` 或 `hc send --if working`。状态不符时 BLOCK，不输入、不写标签。投递结果不明时先读终端，不盲目重发。若通知已送达但写入 `corral.lead` 失败，重跑会重复通知。
 - `done` 无法条件发送，只等待并重新检查，与明确未输入后的重试共用 `--timeout`（默认 30 秒，设为 0 不等待）。超时 BLOCK。若一直是 `done`，请先确认终端安全，让它回到 `idle` 或 `working` 后再登记。信任或权限框由你处理。

@@ -77,7 +77,9 @@ def identity(detail):
 
 def status(detail):
     value = detail.get("status")
-    return value.get("state") if isinstance(value, dict) else None
+    if not isinstance(value, dict) or (value.get("app") is not None and not isinstance(value["app"], str)):
+        return None
+    return value.get("state")
 
 
 def tagged(detail, role, repo):
@@ -177,6 +179,8 @@ def preview(repo, old, args, orchestrators, *, final=False):
             children.setdefault(parent, []).append(addr)
 
     # Only an ending parent can propagate the cascade. Inspect every direct child.
+    # On the final pass notify() has already checked every Orchestrator. Check fresh reads too.
+    latest = {} if final else orchestrators.copy()
     affected = {}
     direct = []
     pending = [old]
@@ -187,10 +191,9 @@ def preview(repo, old, args, orchestrators, *, final=False):
             if detail.get("parent") != parent:
                 raise ValueError(f"parent of {addr} changed")
             if addr in orchestrators:
-                if identity(detail) != orchestrators[addr]:
+                if identity(detail) != identity(orchestrators[addr]):
                     raise ValueError(f"Orchestrator {addr} changed before replacement")
-                if final and status(detail) not in ("idle", "working"):
-                    raise ValueError(f"Orchestrator {addr} no longer ready before replacement")
+                latest[addr] = detail
             ends = dies_with_parent(detail)
             if parent == old:
                 direct.append(f"{addr} outlive-parent={'no' if ends else 'yes'}")
@@ -203,26 +206,53 @@ def preview(repo, old, args, orchestrators, *, final=False):
     tagged(target, "lead", repo)
     if target.get("parent") is not None:
         raise ValueError(f"Lead {old} has a parent")
+    problems = []
+    ready = ("idle", "working") if final else ("idle", "working", "done")
+    for orch, detail in latest.items():
+        if status(detail) not in ready:
+            problems.append(f"Orchestrator {orch} not ready; read the terminal and leave dialogs to the user")
     records = []
+    states = {}
     for addr, detail in [(old, target), *affected.items()]:
-        if status(detail) not in ("idle", "working", "done", "blocked", "error"):
-            raise ValueError(f"cannot verify status of {addr}")
-        records.append((addr, detail["created_ms"], status(detail) == "working"))
+        state = status(detail)
+        if "status" in detail and detail["status"] is None:
+            if addr == old:
+                problems.append(f"Lead {old} has no reported status; it may be at a trust prompt or not ready. "
+                                "Ask the user to check that terminal first")
+                states[addr] = "unknown"
+            else:
+                states[addr] = "unknown (not reported, possibly a regular program)"
+            flag = None
+        elif state in ("idle", "working", "done", "blocked", "error"):
+            states[addr] = state
+            flag = state == "working"
+        else:
+            states[addr] = "invalid"
+            problems.append(f"cannot verify status of {addr}")
+            continue
+        records.append((addr, detail["created_ms"], flag))
+
+    ended = ", ".join(f"{addr} ({rows[addr].get('name') or 'unnamed'}, {states[addr]}, created {d['created_ms']})"
+                      for addr, d in sorted(affected.items())) or "none"
+    app = target["status"].get("app") if status(target) else None
+    agent = app or rows[old].get("agent") or "unknown"
+    where = json.dumps(target["labels"].get("where", rows[old].get("where") or ""), ensure_ascii=False)
+    summary = (f"{old} is the running Lead ({agent}, {states[old]}, {where}, created {target['created_ms']}). "
+               f"Replacing it closes that terminal; its live children without outlive-parent end too: {ended}. "
+               f"Direct children: {', '.join(direct) or 'none'}.")
+    if any(flag is None and addr != old for addr, _, flag in records):
+        summary += " Closing the Lead will end the listed programs with unknown status too."
+    if any(flag for _, _, flag in records):
+        summary += " Closing a working terminal interrupts ongoing operations; in-flight side effects cannot be undone."
+    if problems:
+        raise ValueError(f"{'; '.join(problems)}.\n{summary}")
+
     digest = hashlib.sha256(json.dumps(sorted(records)).encode()).hexdigest()[:8]
     token = f"{old}@{target['created_ms']}"
     if args.replace == token and args.affected == digest:
-        return sorted(affected)
+        return sorted(affected), summary
 
-    ended = ", ".join(f"{addr} ({rows[addr].get('name') or 'unnamed'}, {status(d)}, created {d['created_ms']})"
-                      for addr, d in sorted(affected.items())) or "none"
-    agent = target["status"].get("app") or rows[old].get("agent") or "unknown"
-    where = json.dumps(target["labels"].get("where", rows[old].get("where") or ""), ensure_ascii=False)
-    warning = (" Closing a working terminal interrupts ongoing operations; in-flight side effects cannot be undone."
-               if any(working for _, _, working in records) else "")
-    prompt = (f"CONFIRM lead: {old} is the running Lead ({agent}, {status(target)}, {where}, "
-              f"created {target['created_ms']}). Replacing it closes that terminal; its live children without "
-              f"outlive-parent end too: {ended}. Direct children: {', '.join(direct) or 'none'}.{warning} "
-              f"To replace: corral-lead --replace {token} --affected {digest}")
+    prompt = f"CONFIRM lead: {summary} To replace: corral-lead --replace {token} --affected {digest}"
     if args.replace is not None:
         raise ValueError(f"stale replacement; confirm again.\n{prompt}")
     print(prompt, file=sys.stderr)
@@ -234,25 +264,33 @@ def close_lead(repo, old, args, current):
     for orch in live("orchestrator", repo):
         detail = terminal(orch)
         tagged(detail, "orchestrator", repo)
-        orchestrators[orch] = identity(detail)
-    preview(repo, old, args, orchestrators)
-    for orch, expected in orchestrators.items():
-        notify(orch, expected, None, args.timeout)
+        orchestrators[orch] = detail
+    _, summary = preview(repo, old, args, orchestrators)
+    checked = {orch: identity(detail) for orch, detail in orchestrators.items()}
+    try:
+        for orch, expected in checked.items():
+            notify(orch, expected, None, args.timeout)
 
-    # Waiting can invalidate any part of the preflight, including an earlier ready Orchestrator.
-    if candidate(repo, args.terminal) != current or set(live("lead", repo)) != {old}:
-        raise ValueError("Lead identity changed before replacement")
-    if set(live("orchestrator", repo)) != set(orchestrators):
-        raise ValueError("Orchestrators changed before replacement")
-    for orch, expected in orchestrators.items():
-        notify(orch, expected, None, 0)
-    ended = preview(repo, old, args, orchestrators, final=True)
-    hc("kill", old)
-    finished = hc("get", old)
+        # Waiting can invalidate any part of the preflight, including an earlier ready Orchestrator.
+        if candidate(repo, args.terminal) != current or set(live("lead", repo)) != {old}:
+            raise ValueError("Lead identity changed before replacement")
+        if set(live("orchestrator", repo)) != set(checked):
+            raise ValueError("Orchestrators changed before replacement")
+        for orch, expected in checked.items():
+            notify(orch, expected, None, 0)
+    except (OSError, ValueError) as error:
+        raise ValueError(f"{error}\nPreflight: {summary}") from error
+
+    ended, summary = preview(repo, old, args, orchestrators, final=True)
+    try:
+        hc("kill", old)
+        finished = hc("get", old)
+    except (OSError, ValueError) as error:
+        raise ValueError(f"{error}\nBefore kill: {summary}") from error
     if (finished.get("address") != old or finished.get("state") != "finished"
             or type(finished.get("created_ms")) is not int or f"{old}@{finished['created_ms']}" != args.replace):
-        raise ValueError(f"cannot confirm Lead {old} finished after kill; check the terminal")
-    return ended, orchestrators
+        raise ValueError(f"cannot confirm Lead {old} finished after kill; check the terminal\nBefore kill: {summary}")
+    return ended, checked
 
 
 def register(repo, address, timeout, show, current, checked=None):
@@ -323,7 +361,7 @@ def lead(repo, args):
     current = candidate(repo, address)
     leads = live("lead", repo)
     if len(leads) > 1:
-        raise ValueError(f"multiple Leads: {' '.join(leads)}; the user decides which one stays")
+        raise ValueError(f"multiple Leads: {' '.join(leads)}")
     old = next(iter(leads), None)
     if old is None or old == address:
         if args.replace is not None:
@@ -332,8 +370,6 @@ def lead(repo, args):
         print(f"PASS lead {address}", *notes, sep="\n")
         return
 
-    if args.replace is None:
-        preview(repo, old, args, {})
     ended, checked = close_lead(repo, old, args, current)
     try:
         if candidate(repo, address) != current or live("lead", repo):

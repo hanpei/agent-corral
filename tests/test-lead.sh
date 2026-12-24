@@ -203,7 +203,8 @@ for parent, others in (("t9", dict(t9=term(state="finished"))), ("t9", {}), ("",
     out, data = run("BLOCK", "child-or-invalid-parent", dict(t20=me(parent=parent), **others))
     assert "t20" in out and data["calls"] == [["get", "--json", "t20"]]
 out, data = run("BLOCK", "two-leads", dict(t20=me(), t11=term(**role("lead")), t12=term(**role("lead"))))
-assert "t11" in out and "the user decides" in out and data["terms"]["t20"]["labels"] == {"herdr.space": "sp1"}
+assert "multiple Leads" in out and "t11" in out and "t12" in out and "the user decides" not in out
+assert data["terms"]["t20"]["labels"] == {"herdr.space": "sp1"}
 assert not any(c[0] in ("label", "send") for c in data["calls"])
 for labels in ({"corral.role": "worker"}, {"corral.role": ""}, role("orchestrator"),
                {"corral.batch": ""}, {"corral.task": ""}, {**role("lead"), "corral.task": "A"},
@@ -358,11 +359,46 @@ assert "t2 outlive-parent=no" in out and "t5 outlive-parent=yes" in out and "t6"
 replace = replacement(out)
 records = [("t11", 91, True), ("t2", 42, False), ("t3", 43, False)]
 assert replace[-1] == hashlib.sha256(json.dumps(records).encode()).hexdigest()[:8]
+# A program may explicitly report null. Missing or malformed fields remain unsafe.
+unknown = "unknown (not reported, possibly a regular program)"
+programs = dict(tree, t2=dict(child, status=None), t3=dict(grand, status=None))
+for args in ([], replace):
+    out = readonly("BLOCK", "lead-null", dict(programs, t11=dict(old, status=None)), *args)
+    assert "t11" in out and "trust" in out and "not ready" in out and "user" in out
+    assert "To replace" not in out and "--replace" not in out
+    assert f"t2 (build, {unknown}, created 42)" in out and f"t3 (helper, {unknown}, created 43)" in out
+    assert "t5 outlive-parent=yes" in out and "t6" not in out
+out = readonly("CONFIRM", "two-programs", programs)
+assert out.count(unknown) == 2 and "will end" in out
+run("PASS", "confirmed-programs", programs, *replacement(out))
+one_program = dict(tree, t3=dict(grand, status=None))
+active = dict(tree, t3=dict(grand, status=dict(state="working")))
+unknown_args = replacement(readonly("CONFIRM", "program", one_program))
+working_args = replacement(readonly("CONFIRM", "active", active))
+assert len({replace[-1], unknown_args[-1], working_args[-1]}) == 3
+for changed, stale, expected in ((one_program, replace, unknown_args), (tree, unknown_args, replace),
+                                 (active, unknown_args, working_args), (one_program, working_args, unknown_args)):
+    out = readonly("BLOCK", "program-transition", changed, *stale)
+    assert "CONFIRM lead:" in out and replacement(out) == expected
+for invalid in ({}, dict(state=None), [], "idle", dict(state="unexpected"), dict(state="idle", app=[])):
+    out = readonly("BLOCK", "invalid-status", dict(tree, t2=dict(child, status=invalid)), *replace)
+    assert "t2 (build, invalid" in out and "t3 (helper, idle" in out and "--replace" not in out
+missing = {k: v for k, v in grand.items() if k != "status"}
+readonly("BLOCK", "missing-status", dict(tree, t3=missing), *replace)
+for args in ([], replace):
+    out = readonly("BLOCK", "null-orchestrator", dict(tree, t5=dict(survivor, status=None)), *args)
+    assert "Orchestrator t5" in out and "t2 (build, idle" in out and "t3 (helper, idle" in out
+    assert "--replace" not in out
+out = readonly("BLOCK", "null-before-kill", tree, *replace, drift=["t11", 2, "t11", dict(status=None)])
+assert "trust" in out and "t3 (helper, idle" in out and "--replace" not in out
+out = readonly("BLOCK", "null-during-preview", tree, drift=["t5", 2, "t5", dict(status=None)])
+assert "Orchestrator t5" in out and "t3 (helper, idle" in out and "--replace" not in out
 out = readonly("CONFIRM", "role-does-not-protect", dict(tree, t5=dict(survivor, die_with_parent=True)))
 assert "t5 outlive-parent=no" in out and "t6 (unnamed, idle, created 42)" in out
 out = readonly("CONFIRM", "no-children", dict(t20=me(), t11=old))
 assert "end too: none" in out
-readonly("BLOCK", "late-blocked", tree, *replace, observations=["idle"] * 4 + ["blocked"])
+out = readonly("BLOCK", "late-blocked", tree, *replace, observations=["idle"] * 4 + ["blocked"])
+assert "t2 (build, idle" in out and "t3 (helper, idle" in out and "--replace" not in out
 out = readonly("BLOCK", "drift-while-waiting", tree, *replace, observations=["done"] * 3 + ["idle"],
                drift=["t5", 4, "t3", dict(status=dict(state="working"))])
 assert "CONFIRM lead:" in out and replacement(out) != replace
@@ -380,13 +416,15 @@ for name, changed in (("finished", dict(t11=dict(old, state="finished"))),
                       ("multiple", dict(t9=term(**role("lead")))),
                       ("ineligible", dict(t20=me(parent="t2"))),
                       ("bad-created", dict(t3=dict(grand, created_ms=True))),
-                      ("bad-status", dict(t2=dict(child, status=None))),
+                      ("bad-status", dict(t2=dict(child, status="idle"))),
                       ("missing-flag", dict(t2=term(parent="t11"))),
                       ("bad-flag", dict(t2=dict(child, die_with_parent=1))),
                       ("contradictory", dict(t2=dict(child, outlive_parent=True))),
                       ("blocked", dict(t5=dict(survivor, status=dict(state="blocked")))),
                       ("done-timeout", dict(t5=dict(survivor, status=dict(state="done"))))):
-    readonly("BLOCK", name, dict(tree, **changed), *replace, "--timeout", "0")
+    out = readonly("BLOCK", name, dict(tree, **changed), *replace, "--timeout", "0")
+    if name in ("blocked", "done-timeout"):
+        assert "t2 (build, idle" in out and "t3 (helper, idle" in out and "--replace" not in out
 readonly("BLOCK", "self", tree, *replace, extra_env=dict(HC_TERMINAL_ID="t11"))
 readonly("BLOCK", "spoof", tree, *replace, "--terminal", "t20", extra_env=dict(HC_TERMINAL_ID="t11"))
 readonly("BLOCK", "missing-affected", tree, *replace[:2])
