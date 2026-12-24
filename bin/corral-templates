@@ -516,7 +516,7 @@ def save(path, original, old, new, command):
 def install_examples(directory):
     source = Path(__file__).resolve().parents[1] / "templates/hc"
     directory.mkdir(parents=True, exist_ok=True)
-    for role in ("implementer", "reviewer", "verifier", "advisor"):
+    for role in ("implementer", "reviewer", "verifier", "advisor", "researcher"):
         path = template_path(directory, role)
         # Publish only complete files. link never replaces an existing entry,
         # including a broken symlink or a concurrent install.

@@ -292,7 +292,8 @@ assert "-command:  claude" in out and "+command:  claude --model opus --effort l
 assert item.read_bytes() == template("claude --model opus --effort low")
 run(*set_one, "model=sonnet", confirm)
 assert item.read_bytes() == template("claude --model sonnet --effort low")
-run(*install, confirm)
+out = run(*install, confirm)
+assert "installed researcher.md" in out, out
 assert {p.name: p.read_bytes() for p in install_dir.iterdir()} == {
     p.name: p.read_bytes() for p in examples.glob("*.md")}
 data("terminals", terminals=[dict(summary, state="finished", labels={"corral.batch": "batch"})])

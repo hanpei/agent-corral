@@ -3,7 +3,7 @@
 用户让你安装 agent-corral 时，在目标项目里按顺序执行。也可以照此手动安装。
 
 - 任一步失败或输出 `BLOCK`：停下，把原始输出和建议告诉用户。不要覆盖、删除、强制执行或用 `sudo` 绕过。
-- 只问用户两件事：profile 中无法从项目确认的内容，以及第 4 步的授权。
+- 默认只问用户 profile 中无法从项目确认的内容和第 4 步的授权。可选的技能链接需另获同意。
 - 不改 shell 配置、dotfiles、全局规则和 Herdr 模板，不 push，不启动其他 agent。
 - 用户只要安装、不接入项目时，做完第 2 步即可。
 
@@ -37,7 +37,11 @@
 )
 ```
 
-`install.sh` 只把 `bin/corral-*` 软链到 `~/.local/bin/`；同名条目指向别处，或从 linked worktree 运行时直接 `BLOCK`。记下输出的 SHA。
+不带参数的 `install.sh` 只把 `bin/corral-*` 软链到 `~/.local/bin/`。同名条目指向别处时 `BLOCK`。从 linked worktree 安装或 `~/.local/bin` 被重定向时，命令和技能安装都会 `BLOCK`。记下输出的 SHA。
+
+**可选的技能链接**会改动用户 HOME 下的技能目录，须先征得用户同意。获准后在稳定副本运行 `./install.sh --link-skills [DIR...]`。这一步不安装命令。省略 DIR 时，只在已存在的 `~/.agents`（Codex）、`~/.claude`（Claude Code）、`~/.gemini/antigravity-cli`（Antigravity CLI）下按需创建并使用 `skills/`。指定 DIR 时只用列出的技能目录。
+
+每个含 `SKILL.md` 的 `skills/*/` 目录都会按原名链接到目标目录。已有同名链接指向本副本时沿用，其他同名条目一律列出并跳过。自定义目录里的链接需手动移除。
 
 ## 3. 准备项目文件（先不提交）
 
@@ -72,9 +76,13 @@
 
 ## 可选：维护 hc 模板
 
-`corral-templates` 在宿主会话独立运行，无需项目接入。`install.sh` 只安装命令链接。修改模板会影响所有项目下一次使用同名模板的派发。批次内的 agent 禁止运行 `install-examples`、`edit`、`set`。Lead 仅在用户明确要求、所有项目都没有活跃批次并暂停新派发时执行这些写操作。
+`corral-templates` 在宿主会话独立运行，无需项目接入。`install.sh` 不安装模板。修改模板会影响所有项目下一次使用同名模板的派发。批次内的 agent 禁止运行 `install-examples`、`edit`、`set`。Lead 仅在用户明确要求、所有项目都没有活跃批次并暂停新派发时执行这些写操作。
 
-先查看 [四个示例](templates/hc/)，核对目标目录和软链指向。默认写到 `${XDG_CONFIG_HOME:-$HOME/.config}/herdr-core/templates`，可在任一子命令后加 `--dir D` 指定目录。core 可能读取另一个目录，默认列表会提示同名命令差异。
+先查看 [五个示例](templates/hc/)，核对目标目录和软链指向。`advisor` 只读、不联网。`researcher` 可联网，启动时将工作目录设为委托指定的仓外调研目录，只允许写该目录。
+
+模板目录跟随 herdr-core 配置目录。macOS 和 Linux 默认用 `${XDG_CONFIG_HOME:-$HOME/.config}/herdr-core/templates`，Windows 用 `%APPDATA%\herdr-core\templates`（agent-corral 不支持 Windows）。可在任一子命令后加 `--dir D` 指定目录。
+
+建议用自己的版本库管理模板。迁移前先备份原文件和 `hc templates --json` 的输出。在模板目录中**逐个文件**软链到版本库。不要软链整个目录，否则 `.bak` 等文件也会进版本库。`corral-templates edit` 和 `set` 修改软链指向的真实文件，保留软链。后台 core 的环境变量可能与 shell 不同，迁移或修改后用 `hc templates --json` 逐个比对名称和命令，确认 core 读到了预期版本。默认列表也会提示同名命令差异。
 
 ```sh
 corral-templates                         # 读 hc templates --json
@@ -116,6 +124,6 @@ corral-templates set "$name" model="$model" effort="$effort"
 ~/.local/share/agent-corral/install.sh --uninstall
 ```
 
-它只删除 `~/.local/bin/` 中指向该副本的 `corral-*` 软链。如果漏了某个项目，在删除副本之前，按它输出的命令到那个项目里卸载 hook。
+它删除 `~/.local/bin/` 中指向该副本的 `corral-*` 软链和三个默认技能目录中指向该副本同名技能的软链。按提示核对并手动删除自定义目录里的技能链接。如果漏了某个项目，在删除副本之前，按它输出的命令到那个项目里卸载 hook。
 
 最后检查 `~/.local/share/agent-corral` 是否有本地改动、ignored 文件、stash、未推送的提交或关联 worktree；有就列给用户决定。确认后再删除这个目录。不要删除仓外的 `_notes/` 和批次记录。
