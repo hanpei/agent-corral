@@ -88,7 +88,8 @@ base=<full-sha>
 - **汇报顺序**：① 待你决策（抄 `STATE.md` 未决项）② 改了什么、怎么试、截图/可视化指针 ③ 技术证据 ④ 最后一行列还活着的 worker。
 - **清理顺序**：
   - Lead 自己开的顾问、调研、tester 等非批次终端，用完或批次结束时回收，不长期保留。
-  - reviewer 报告收妥当轮即关闭临时终端；不关长期会话。
+  - reviewer 报告收妥当轮即关闭临时终端；除下条外不关长期会话。
+  - 批次中途更换 Orchestrator 时，旧的先停派、收完在途票并写好 `STATE.md`。Lead 核对记录与 refs 一致、其名下没有存活的 worker，把旧会话 ID 记入 `STATE.md`，然后关闭旧终端，用 `hc get` 确认已结束，再用 `corral-orchestrator` 启动新的。关闭后告知用户，无需逐次询问。核对不符或仍有在途任务时不关闭。
   - `main` 合入后，确认报告/必要截图已收妥、资源不在用、工作区干净且 HEAD/分支已入主分支，再逐个执行 `corral-teardown --run-dir "$run" --task A [--attempt 2] [--main main]`（`--main` 指项目主分支，绝不是 integration）。
   - `corral-teardown` 核对 JSON 中的项目、标签与 `created_ms`，仅用普通 `git worktree remove` / `branch -d`（绝不用 `--force` / `-D`）。
   - 若用过 integration：确认已合入主分支、worktree 干净且无人使用后，依次执行 `git worktree remove` 与 `git branch -d integration/<batch>`；`corral-teardown` 不处理它们。
