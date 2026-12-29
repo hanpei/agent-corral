@@ -76,6 +76,9 @@ if args[0] == "run":
                    parent=parent, state="live", template=args[-2], turn=fm["turn"])
     print(json.dumps(compact))
     sys.exit(code)
+elif args[:3] == ["ls", "--all", "--json"]:
+    assert not state["terms"]
+    print(json.dumps(dict(hidden_finished=0, terminals=[])))
 elif args[0] == "get":
     if touch := state.pop("get_touch_file", None):
         Path(touch).write_text("concurrent write")
@@ -211,6 +214,7 @@ assert task["worktree_status"] == "created" and Path(task["worktree"]).is_dir()
 assert task["launch_status"] == "launched" and task["message"] == retry[-1]
 assert list(state()["terms"]) == [task["terminal"]] and inspect == ["get", "--json", task["terminal"]]
 teardown("taken", contains="PASS teardown")
+command(repo, "corral-status", "--run-dir", run, "--closed", contains="PASS status tasks=1")
 
 # A full attempt suffix needs at least one leading alphanumeric character.
 for batch, task_id, attempt, expected in (

@@ -117,7 +117,7 @@ Known risks:
 | `corral-orchestrator` | Yes | From the main checkout, start this project's Orchestrator with fixed flags, refuse duplicates, wait until ready, and optionally send it the approved-work file path and verify delivery. |
 | `corral-spawn` | Yes | Validate contract & base SHA, create worktree, atomically write JSON, and launch/verify a worker via `hc` (terminal name `<batch>-<task>-<attempt>`; `--no-worktree` is for reviewers/verifiers only); `--resend` resends an undelivered first message once. |
 | `corral-templates` | No | List hc templates (`--dir D` reads local files offline). For `codex?` or `claude?`, model and effort are estimates and the template is read-only (see `unparsed:` for the reason). During host maintenance, use `edit` for a menu, `set` to change one template or `install-examples` to add missing examples. |
-| `corral-status` | No | Compare batch records with Git and `hc` without changing resources. List each discrepancy to reconcile. |
+| `corral-status` | No | Compare batch records with Git and `hc` without changing resources. List each discrepancy. `--closed` requires all task terminals, worktrees and branches and the batch integration branch and worktree to be gone. |
 | `corral-verify` | No | Check that a checkout root in this repository is at the full candidate SHA, with no pending Git operation or local changes (ignored files allowed). |
 | `corral-scope` | No | Validate `Allowed paths:` in a contract, check that `base..candidate` stays in scope (with a WARN for deletions and an empty diff), or check with `--disjoint` that parallel tickets' paths do not overlap. |
 | `corral-report` | No | Validate exact `base`/`candidate` SHAs, `verdict=PASS`, and the three required report sections. |
@@ -125,9 +125,11 @@ Known risks:
 | `corral-teardown` | Yes | Verify terminal identity, `hc` session, clean worktree (no ignored files), and merge into main before removing one task's resources (never `--force`/`-D`). |
 | `corral-archive-sessions` | Yes | At batch end, the Lead lists the Codex sessions the batch started in now-deleted directories; `--apply` archives them (`codex unarchive` restores). |
 
+Before creating the first worktree in a batch, `corral-spawn` checks all registered worktrees except the primary checkout and this batch’s `integration/<batch>`. It blocks on `task/*` and `integration/*` and warns about others. The Orchestrator sends the list to the Lead for your decision. Only use `--allow-leftovers` with your approval. It still prints the list.
+
 `corral-orchestrator` and `corral-spawn` normalize terminal names to at most 32 characters, preserving the full worker `-<attempt>` suffix. If no valid name fits, they warn and launch once without `--name`. Only a clear name collision (`name_taken`) on a named launch triggers one unnamed retry. They never retry if an address was returned or the launch outcome is unclear.
 
-Run `--help` on `corral-lead`, `corral-orchestrator`, `corral-spawn`, `corral-templates` and `corral-teardown` for flags. See [`workflow.md`](workflow.md) for other usage.
+Run `--help` on `corral-lead`, `corral-orchestrator`, `corral-spawn`, `corral-status`, `corral-templates` and `corral-teardown` for flags. See [`workflow.md`](workflow.md) for other usage.
 
 ## External Workspace
 
@@ -143,7 +145,7 @@ A sandboxed worker cannot write outside its own worktree by default (whether the
 
 The Lead closes any auxiliary terminals it opened outside the batch (advisors, researchers, testers) when finished or by batch end.
 
-1. The **Orchestrator** removes each task’s terminal, worktree, and branch via `corral-teardown` (this ends a worker that is still running). If `integration/<batch>` was used, once clean and unused, remove its worktree with `git worktree remove` and delete the branch with `git branch -d` (never delete directories directly or force-delete). After all removals and a PASS from `corral-status --run-dir "$run"`, give the Lead the exact `--run-dir` path. Leave session archiving and run directory removal to the Lead.
+1. The **Orchestrator** removes each task’s terminal, worktree, and branch via `corral-teardown` (this ends a worker that is still running). If `integration/<batch>` was used, once clean and unused, remove its worktree with `git worktree remove` and delete the branch with `git branch -d` (never delete directories directly or force-delete). After all removals and a PASS from `corral-status --run-dir "$run" --closed`, give the Lead the result and exact `--run-dir` path. The Lead must see this PASS before reporting completion. If resources are gone but the teardown marker is missing, the check warns that a prior merge cannot be proven. Leave session archiving and run directory removal to the Lead.
 2. The **Lead** previews with `corral-archive-sessions --run-dir "$run"` in the host session. Confirm that each session ID and launch directory belongs to this batch and that every listed directory has been deleted. Only then run the command once with `--apply`. Run preview and apply separately and check each exit code. Never pipe output through `tail` or `head`, or chain either command with directory moves, terminal shutdown or other commands. After 60 seconds without a reply, the error includes the captured tail of `codex app-server` stderr, if any. If the Lead’s sandbox prevents `codex app-server` from starting, ask the user to approve elevation for that command alone. Keep the Orchestrator’s sandbox unchanged. On BLOCK, retain the run directory and report to the user. If writing fails, also retain the session ID and recovery command from stderr.
 3. After each successful archive the script immediately appends the session ID, all candidate task attempts for the launch directory, the directory itself and `codex unarchive <id>` to `STATE.md`. This must be an existing writable regular file, never a symlink. The **Lead** checks these entries without copying them by hand. Collect the summary and evidence, move long-term material into `_notes/`, then delete `_runs/<batch>/`. Batch cleanup never removes the main repo, stable clone, or `_notes/`.
 

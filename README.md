@@ -117,7 +117,7 @@ corral-orchestrator --worktrees /path/to/worktrees/my-project --message-file <�
 | `corral-orchestrator` | 是 | 在主 checkout 用固定参数启动本项目的 Orchestrator，查重、等就绪，可选发送需求文件路径并核实送达。 |
 | `corral-spawn` | 是 | 校验合同与 base SHA，建 worktree，原子记 JSON 并经 `hc` 派发与核验 worker（终端名 `<batch>-<task>-<attempt>`；`--no-worktree` 仅限 reviewer/verifier）；`--resend` 为首消息未送达的任务补发一次。 |
 | `corral-templates` | 否 | 列出 hc 模板（`--dir D` 离线读取）。`codex?` 或 `claude?` 表示模型与 effort 仅供参考，模板只读，原因见 `unparsed:`。在宿主维护窗口用 `edit` 交互修改、`set` 指定单个模板或 `install-examples` 补装缺少的示例。 |
-| `corral-status` | 否 | 只读核对本批任务记录与 Git、`hc` 实况，逐项列出需要对账的差异。 |
+| `corral-status` | 否 | 只读核对本批任务记录与 Git、`hc` 实况，逐项列出差异。`--closed` 要求任务终端、worktree、分支及本批 integration 分支和 worktree 均已消失。 |
 | `corral-verify` | 否 | 核对本仓 checkout 根目录的 HEAD 与候选完整 SHA，检查未完成的 Git 操作和工作区改动（允许 ignored 文件）。 |
 | `corral-scope` | 否 | 校验合同 `Allowed paths:`，核对 `base..candidate` 改动是否在允许路径内（删除与空 diff 给出 WARN），或用 `--disjoint` 核对并行票路径互不相交。 |
 | `corral-report` | 否 | 校验报告头精确 `base`/`candidate` SHA、`verdict=PASS` 及三段必选章节。 |
@@ -125,9 +125,11 @@ corral-orchestrator --worktrees /path/to/worktrees/my-project --message-file <�
 | `corral-teardown` | 是 | 核对终端身份、`hc` 会话、干净工作区（无 ignored）且已合主分支后，回收单任务资源（禁用 `--force`/`-D`）。 |
 | `corral-archive-sessions` | 是 | 批末由 Lead 列出本批在已删除目录中启动的 Codex 会话，加 `--apply` 归档（可 `codex unarchive` 恢复）。 |
 
+本批首次建树前，`corral-spawn` 检查全仓已登记的 worktree，跳过主 checkout 和本批 `integration/<batch>`。其他 `task/*` 或 `integration/*` 会 BLOCK，其余只提醒。Orchestrator 将清单退回 Lead，由你决定清理或放行。仅经你同意才能用 `--allow-leftovers` 放行，仍会打印清单。
+
 `corral-orchestrator` 和 `corral-spawn` 会规范化终端名，最多保留 32 个字符，保留完整的 `-<attempt>` 后缀。无法生成合法名时提示并直接无名启动一次。只有带名启动明确因重名（`name_taken`）失败时才去掉 `--name` 重试一次。已返回地址或启动结果不明时不重试。
 
-`corral-lead`、`corral-orchestrator`、`corral-spawn`、`corral-templates`、`corral-teardown` 用 `--help` 查参数，其余用法见 [`workflow.md`](workflow.md)。
+`corral-lead`、`corral-orchestrator`、`corral-spawn`、`corral-status`、`corral-templates`、`corral-teardown` 用 `--help` 查参数，其余用法见 [`workflow.md`](workflow.md)。
 
 ## 仓外工作目录
 
@@ -143,7 +145,7 @@ corral-orchestrator --worktrees /path/to/worktrees/my-project --message-file <�
 
 Lead 自己开的顾问、调研、tester 等非批次终端，用完或批次结束时回收，不长期保留。
 
-1. **Orchestrator** 用 `corral-teardown` 回收各任务的终端、worktree 与分支（会结束仍在运行的 worker）。若用过 `integration/<batch>`，确认干净无人使用后以 `git worktree remove` 回收目录并以 `git branch -d` 删分支（不直接删目录或强删）。全部回收且 `corral-status --run-dir "$run"` PASS 后，将精确的 `--run-dir` 路径交给 Lead，不运行归档、不删 run 目录。
+1. **Orchestrator** 用 `corral-teardown` 回收各任务的终端、worktree 与分支（会结束仍在运行的 worker）。若用过 `integration/<batch>`，确认干净无人使用后以 `git worktree remove` 回收目录并以 `git branch -d` 删分支（不直接删目录或强删）。全部回收且 `corral-status --run-dir "$run" --closed` PASS 后，将结果与精确的 `--run-dir` 路径交给 Lead，不运行归档、不删 run 目录。Lead 看到 PASS 才能报告批次完成。资源已消失但缺少回收标记时会提醒无法证明当时已合入。
 2. **Lead** 在宿主会话运行 `corral-archive-sessions --run-dir "$run"` 预览，确认会话 ID 和启动目录均属本批、目录均已删除，才加 `--apply` 执行一次。预览和归档都必须单独执行并检查退出码，不接 `tail` 或 `head` 截断输出，不与移动目录、关闭终端等命令串联。`codex app-server` 60 秒无应答时，报错会附上已收集的 stderr 尾部（如有）。若 Lead 的沙箱无法启动 `codex app-server`，仅就该条命令请用户批准提权，不放宽 Orchestrator 沙箱。遇 BLOCK 保留 run 目录并上报用户，写入失败时一并保留 stderr 中的会话 ID 和恢复命令。
 3. 每成功归档一个会话，脚本立即向已有的可写普通文件 `STATE.md`（不可为软链接）追加会话 ID、候选任务、启动目录和恢复命令 `codex unarchive <id>`。共用目录列出全部候选任务。**Lead** 只需核对记录，无需手抄。收妥总结和证据，将长期资料移入 `_notes/` 后再删 `_runs/<batch>/`。主仓、稳定副本与 `_notes/` 永不随批次清理。
 

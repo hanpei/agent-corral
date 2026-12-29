@@ -11,7 +11,7 @@
 ## 角色与授权
 
 - **Lead**（用户对接人）
-  - 跟你聊需求、定产品/范围/交互与验收标准、收待决事项和复盘；用户确认后整理为批准的需求（目标、范围、验收点、限制）与固定 ref 发给 Orchestrator（批次授权内可决定细节）。
+  - 跟你聊需求、定产品/范围/交互与验收标准、收待决事项和复盘；用户确认后整理为批准的需求（目标、范围、验收点、限制）与固定 ref 发给 Orchestrator（批次授权内可决定细节）。旧批并入新批前，列明旧批哪些任务继续、哪些作废、由谁清理。
   - 用户未给出 Orchestrator 地址时，把批准的需求写入文件，运行 `corral-orchestrator --worktrees <profile 的 worktree 根> --message-file <文件>` 拉起并发送，或用用户给定的启动方式，不自行拼 `hc run` 参数；BLOCK 时读终端，不重复拉起；需求未送达时按 README 解除阻碍后只补发一次；信任或权限对话框交用户。
   - 接收 Orchestrator 交来的精确 `--run-dir` 路径，在宿主会话核对并归档本批 Codex 会话，保留长期资料后删除该批 run 目录；BLOCK 时上报用户。
   - 经用户确认可直接提交纯文档/流程变更（不触及产品代码与在途票）；产品清理完成后向用户汇报并直接提交简短验收总结，不再另开记录 worker。
@@ -55,7 +55,8 @@ corral-spawn --run-dir "$run" --batch "$batch" --task A --contract "$ticket" \
   --template "$template" --parent "$parent" --base "$base" --branch "$branch"
 ```
 默认 attempt=1、branch=task/<batch>-<task>-<attempt>、worktree=<run-dir>/../../<branch>，也可显式 --worktree。reviewer 或 verifier 可用 --no-worktree，--worktree 指定候选所在的 worktree（不由该脚本创建/删除）：有 integration worktree 用它，单票用该任务的 worktree；必须属于本仓库，不新建空目录，否则 agent 会停在目录信任提示。启动前通过 `hc` 状态确认 implementer 已停工，运行 `corral-verify "$checkout" "$candidate"` 核对 HEAD 和工作区，审查期间不改动、不回收；核对固定 SHA，不从正在编辑的 checkout 推断证据。
-创建工作树后立刻登记，hc 返回即记录 terminal、created_ms、argv、launch_config（启动值，不是观察到的运行值）。同一 task/attempt 不重复派发；部分失败保留资源记录，先运行 `corral-status --run-dir "$run"` 对账，再决定是否恢复或新的 attempt。
+本批首次建树前，`corral-spawn` 检查全仓已登记的 worktree，跳过主 checkout 和本批 `integration/<batch>`。其他 `task/*` 或 `integration/*` 会 BLOCK，其余只提醒。Orchestrator 将残留清单退回 Lead，由用户决定清理或放行，未经用户同意不得加 `--allow-leftovers`。仅有 `--no-worktree` 或建树失败的记录时仍须检查。
+建树前登记任务，成功后立即更新记录，hc 返回即记录 terminal、created_ms、argv、launch_config（启动值，不是观察到的运行值）。同一 task/attempt 不重复派发；部分失败保留资源记录，先运行 `corral-status --run-dir "$run"` 对账，再决定是否恢复或新的 attempt。
 - **Herdr 约定**：显式传 `--bg --json --cwd --parent --outlive-parent --no-notify`，保持正确 socket；启动 Codex 必须带 `--no-daemon`。启动模板由本地环境管理。[五个示例](templates/hc/) 可选，仅在所有项目均无活跃批次的维护窗口按 [INSTALL](INSTALL.md#可选维护-hc-模板) 用 `corral-templates install-examples` 显式安装。修改本地模板会影响所有项目下一次使用同名模板的派发，批次内的 agent 不安装或修改模板。有最低模型或 effort 要求时用明确指定它们的本地模板。
 - **终端名**：`corral-orchestrator` 和 `corral-spawn` 将名称限制在 32 个字符内，保留 worker 完整的 `-<attempt>` 后缀。无法命名时提示并直接无名启动一次。仅带名启动明确返回 `name_taken` 时无名重试一次，结果不明时先对账。
 - **异常与等待**：首消息 `sent=false` 或启动未确认（`started` 缺失或不为布尔值 `true`）时，先读终端确认消息未到达或任务未启动（仅凭 `turn=0` 无法确认），确认阻碍已解除、终端为 live/idle 且 `turn` 为整数 0 后，用 `corral-spawn --resend` 仅补发一次（会更新任务记录），不重复派发；信任或权限对话框不自动确认，交 Lead；超时不是失败。按 `hc --skill` 用 `wait/get/read`，不盲目轮询。用户中断或权限拒绝不重派，其他可恢复中断最多重派一次。
@@ -94,7 +95,7 @@ base=<full-sha>
   - `corral-teardown` 核对 JSON 中的项目、标签与 `created_ms`，仅用普通 `git worktree remove` / `branch -d`（绝不用 `--force` / `-D`）。
   - 若用过 integration：确认已合入主分支、worktree 干净且无人使用后，依次执行 `git worktree remove` 与 `git branch -d integration/<batch>`；`corral-teardown` 不处理它们。
   - 独占验证副本、构建目录或外部证据按本批清单人工回收；有未知占用或异常立即停下，不扩大清理范围。`corral-teardown` 遇到 ignored 文件会 BLOCK：先归档其中的证据，再按项目 profile 列出的生成物目录（例如 `node_modules/`、`target/`）预览并清理，不碰用户数据。
-  - Orchestrator 完成全部 teardown 和 integration 回收后，运行 `corral-status --run-dir "$run"`，PASS 后将精确的 `--run-dir` 路径交给 Lead，不运行归档、不删 run 目录。归档会跳过仍存在的目录，不再保留的失败 attempt worktree 须在交接前按上条人工回收。
+  - Orchestrator 完成全部 teardown 和 integration 回收后，运行 `corral-status --run-dir "$run" --closed`，将 PASS 结果和精确的 `--run-dir` 路径交给 Lead，不运行归档、不删 run 目录。资源已手工删除但缺少回收标记时会提醒无法证明当时已合入。Lead 须看到这次 PASS 才能报告批次完成。
   - Lead 在宿主会话运行 `corral-archive-sessions --run-dir "$run"` 预览，确认会话 ID 和启动目录均属本批（含只读 reviewer/verifier）、目录均已删除，才加 `--apply` 执行一次。预览和归档都必须单独执行并检查退出码，不接 `tail` 或 `head` 截断输出，不与移动目录、关闭终端等命令串联。若 Lead 的沙箱无法启动 `codex app-server`，仅就该条命令请用户批准提权，不放宽 Orchestrator 沙箱。遇 BLOCK 保留 run 目录并上报用户，写入失败时一并保留 stderr 中的会话 ID 和恢复命令。Claude Code 会话由其 `cleanupPeriodDays` 自动清除，不处理。
   - 每成功归档一个会话，脚本立即向已有的可写普通文件 `STATE.md`（不可为软链接）追加会话 ID、候选任务、启动目录和恢复命令 `codex unarchive <id>`。共用目录列出全部候选任务。Lead 只需核对记录，无需手抄。收妥批末验收总结及证据，将长期资料移入仓外 `_notes/` 后再人工删除本批 `<run-dir>`，不清理 `_notes/`。
 - **进程与沙箱豁免**：

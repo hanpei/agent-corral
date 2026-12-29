@@ -21,10 +21,31 @@ def yes(value):
     return "yes" if value else "no"
 
 
-def worktree(task, problems):
+def registered_worktrees():
+    data = git("worktree", "list", "--porcelain", "-z")
+    if not data.startswith("worktree ") or not data.endswith("\0\0"):
+        raise ValueError("invalid git worktree list")
+    trees = []
+    for entry in data[:-2].split("\0\0"):
+        fields = dict(field.partition(" ")[::2] for field in entry.split("\0"))
+        trees.append((fields["worktree"], fields.get("branch")))
+    return trees
+
+
+def worktree(task, problems, trees):
     path = task["worktree"]
     if not path:
         return "worktree=-"
+    if trees is not None:
+        try:
+            Path(path).lstat()
+        except FileNotFoundError:
+            exists = any(registered == path for registered, _ in trees)
+        else:
+            exists = True
+        if exists:
+            problems.append(f"worktree remains: {path!r}")
+        return f"worktree={path!r} exists={yes(exists)}"
     if task.get("worktree_removed") and Path(path).exists():
         problems.append(f"worktree marked removed but still exists: {path}")
     common = ("rev-parse", "--path-format=absolute", "--git-common-dir")
@@ -44,12 +65,23 @@ def worktree(task, problems):
     return f"worktree={path} exists=yes HEAD={head} clean={yes(not dirty)}"
 
 
-def branch(task, problems, main_ref):
+def branch(task, problems, main_ref, trees):
     name = task["branch"]
     if not name:
         return "branch=-"
     ref = "refs/heads/" + name
-    if not git("show-ref", "--verify", "--quiet", ref, predicate=True):
+    if trees is not None:
+        # A moved checkout can still hold this branch even after its ref disappears.
+        for path, registered in trees:
+            if registered == ref and path != task.get("worktree"):
+                problems.append(f"worktree remains: {path!r} branch={name}")
+        git("check-ref-format", ref)
+    exists = git("show-ref", "--verify", "--quiet", ref, predicate=True)
+    if trees is not None:
+        if exists:
+            problems.append(f"branch remains: {name}")
+        return f"branch={name} exists={yes(exists)}"
+    if not exists:
         if not task.get("branch_removed"):
             problems.append(f"branch missing: {name}")
         return f"branch={name} exists=no merged=-"
@@ -89,21 +121,23 @@ def matches_labels(task, labels):
                     for key in ("repo", "batch", "task", "attempt")))
 
 
-def terminal(task, problems):
+def terminal(task, problems, closed):
     address = task.get("terminal")
     if not address:
         return "terminal=- state=- status=-"
     info = hc("get", "--json", address)
     if info is None:
-        if not task.get("terminal_removed"):
+        if not closed and not task.get("terminal_removed"):
             problems.append(f"terminal missing: {address}")
         return f"terminal={address} state=absent status=-"
     summary = f"terminal={address} state={info['state']} status={info.get('status') or '-'}"
     if ((task.get("created_ms") is not None and info["created_ms"] != task["created_ms"])
             or not matches_labels(task, info["labels"])):
-        if task.get("terminal_removed"):
+        if closed or task.get("terminal_removed"):
             return f"{summary} address=reused"
         problems.append(f"terminal identity mismatch: {address}")
+    elif closed:
+        problems.append(f"terminal remains: {address}")
     elif task.get("terminal_removed"):
         problems.append(f"terminal marked removed but still exists: {address}")
     return summary
@@ -120,40 +154,50 @@ def observe(task, problems, resource, *args):
         return f"{name}={task.get(name)} unknown"
 
 
-def describe(task, repo, main_ref, problems, terminal_problems):
+def describe(task, repo, main_ref, problems, terminal_problems, trees):
+    closed = trees is not None
     if task["repo"] != repo:
         problems.append(f"record belongs to other repository: {task['repo']}")
     for key in ("HC_SOCKET", "HC_SESSION"):
         if task["hc_env"][key] != os.environ.get(key):
             problems.append(f"{key} mismatch")
     launch = task["launch_status"]
-    if task.get("resend_status") in ("sending", "unknown"):
+    if not closed and task.get("resend_status") in ("sending", "unknown"):
         problems.append(f"resend outcome unknown: {task['resend_status']}")
-    if launch == "incomplete":
+    if closed:
+        # A failed worktree add leaves a pending record before hc has been called.
+        if launch != "pending" and (not task.get("terminal") or type(task.get("created_ms")) is not int):
+            terminal_problems.append(f"launch outcome unknown: {launch}")
+    elif launch == "incomplete":
         # A torn-down attempt keeps its failed launch as history; its resources are still checked.
         if not task.get("torn_down_at"):
             problems.append("launch incomplete")
     elif launch != "launched" or not task.get("terminal") or task.get("created_ms") is None:
         terminal_problems.append(f"launch outcome unknown: {launch}")
     wt_status = task["worktree_status"]
-    if wt_status not in ("none", "created"):
+    if wt_status not in ("none", "created") and not (closed and wt_status == "creating"):
         problems.append(f"worktree outcome unknown: {wt_status}")
     for resource in ("worktree", "branch", "terminal"):
-        if task.get(resource + "_removing"):
+        if not closed and task.get(resource + "_removing"):
             problems.append(f"{resource}_removing: removal outcome unknown")
     if (any(bool(task[k]) != (wt_status != "none") for k in ("branch", "worktree"))
             or any(not isinstance(task.get(k + "_removed", False), bool)
                    for k in ("terminal", "branch", "worktree"))):
         raise ValueError("inconsistent resource fields")
-    return " ".join((f"launch_status={launch}", observe(task, terminal_problems, terminal),
-                     observe(task, problems, worktree), observe(task, problems, branch, main_ref),
-                     f"teardown={yes(task.get('torn_down_at'))}"))
+    row = " ".join((f"launch_status={launch}", observe(task, terminal_problems, terminal, closed),
+                    observe(task, problems, worktree, trees), observe(task, problems, branch, main_ref, trees),
+                    f"teardown={yes(task.get('torn_down_at'))}"))
+    if closed and not task.get("torn_down_at") and not problems and not terminal_problems:
+        row += " WARN no teardown record; cannot prove prior merge"
+    return row
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run-dir", required=True, type=Path)
     parser.add_argument("--main", default="main")
+    parser.add_argument("--closed", action="store_true",
+                        help="require all task resources and the batch integration branch and worktree to be gone")
     args = parser.parse_args()
     repo = str(Path(git("rev-parse", "--show-toplevel")).resolve())
     common = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir")).resolve()
@@ -165,6 +209,13 @@ def main():
     tasks = args.run_dir / "tasks"
     files = sorted(p for p in tasks.iterdir() if p.name.endswith(".json")) if tasks.exists() else []
     issues = []
+    trees = None
+    if args.closed:
+        try:
+            trees = registered_worktrees()
+        except (OSError, ValueError, KeyError) as error:
+            issues.append(f"git worktree list failed: {error}")
+            trees = []
     recorded = {}
     terminal_issues = {}
     for path in files:
@@ -176,9 +227,9 @@ def main():
             label = f"task={task['task']}/{task['attempt']}"
             batch, address = task["batch"], task.get("terminal")
             active = recorded.setdefault(batch, {})
-            if address and task.get("created_ms") is not None and not task.get("terminal_removed"):
+            if address and task.get("created_ms") is not None and (args.closed or not task.get("terminal_removed")):
                 active.setdefault(address, []).append(task)
-            row = describe(task, repo, main_ref, problems, terminal_problems)
+            row = describe(task, repo, main_ref, problems, terminal_problems, trees)
         except (OSError, ValueError, KeyError, TypeError) as error:
             problems.append(f"invalid record {path.name}: {error}")
             row = "unknown"
@@ -192,6 +243,8 @@ def main():
         # Without task metadata, use the conventional _runs/<batch> directory name.
         recorded[args.run_dir.resolve().name] = {}
     for batch, active in recorded.items():
+        if args.closed:
+            observe(dict(branch=f"integration/{batch}"), issues, branch, main_ref, trees)
         try:
             terms = hc("ls", "--all", "--json", "--label", f"corral.repo={repo}",
                        "--label", f"corral.batch={batch}")
@@ -216,7 +269,9 @@ def main():
                     continue
                 elif any(info["created_ms"] == task["created_ms"] and matches_labels(task, labels)
                          for task in active.get(address, ())):
-                    continue
+                    if not args.closed or (batch, address) in terminal_issues:
+                        continue
+                    reason = f"terminal remains: {address} batch={batch}"
                 else:
                     reason = f"unrecorded terminal: {address} batch={batch}"
             # The same terminal may already have an identity or launch discrepancy.

@@ -254,5 +254,44 @@ for directory in (run, root / "absent"):
                             capture_output=True, text=True)
     assert result.returncode == 1 and "BLOCK status: 1 to reconcile" in result.stdout, result
     assert "RECONCILE " in result.stdout and "Traceback" not in result.stderr
+# Closure depends on actual resources, even when removal flags disagree.
+closed = ("--closed",)
+for entry in (record, dict(removed, branch="task/a", worktree=str(wt))):
+    check([entry], {"t1": term}, "worktree remains", "branch remains", "terminal remains", args=closed)
+check([removed], {}, args=closed)
+row, = check([missing], {}, args=closed)
+assert "WARN" in row and "cannot prove" in row
+check([missing], {"t1": dict(term, created_ms=43, labels=labels | {"corral.batch": "other"})}, args=closed)
+check([removed], {"t1": orphan | {"address": "t1", "created_ms": 43}}, "unrecorded", args=closed)
+for action in ("get", "ls"):
+    check([removed], {}, "hc " + action, args=closed, extra={"FAIL": action})
+check([removed], {}, "hidden_finished", args=closed, extra={"HIDDEN": "1"})
+git("branch", "task/only")
+check([dict(removed, branch="task/only")], {}, "branch remains", args=closed)
+check([dict(removed, worktree=str(wt))], {}, "worktree remains", args=closed)
+check([removed], {"t1": term}, "terminal remains", args=closed)
+check([removed], {"t7": orphan}, "unrecorded", args=closed)
+check([dict(removed, created_ms=None)], {}, "unknown", args=closed)
+check([removed], {}, "terminal remains", args=closed, extra={"AT_LS": json.dumps({"t1": term})})
+check([dict(removed, branch="bad name")], {}, "git check-ref-format", args=closed)
+# The directory is gone but its Git registration still counts.
+stale = root / 'stale "tree" 雪\npath'
+git("worktree", "add", "-q", "--detach", stale)
+stale.rename(root / "moved")
+check([dict(removed, worktree=str(stale))], {}, "worktree remains", args=closed)
+# A task worktree may have moved since the record was written.
+moved = root / "task moved"
+git("worktree", "add", "-q", "-b", "task/moved", moved)
+git("update-ref", "-d", "refs/heads/task/moved")
+check([dict(removed, branch="task/moved")], {}, str(moved), args=closed)
+git("branch", "integration/batch")
+check([removed], {})
+check([], {}, "integration/batch", args=closed)
+integration = root / "integration tree"
+git("worktree", "add", "-q", integration, "integration/batch")
+integration.rename(root / "relocated")
+check([removed], {}, str(integration), "branch remains: integration/batch", args=closed)
+git("update-ref", "-d", "refs/heads/integration/batch")
+check([removed], {}, str(integration), args=closed)
 print("PASS status fixtures")
 PY
