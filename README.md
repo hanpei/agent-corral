@@ -22,7 +22,7 @@
 
 ## 开始一批任务
 
-在已接入的项目里开一个 agent 作 **Lead**，你只和它对话。每次新开或重开会话，让 Lead 在项目主 checkout 运行 `corral-lead`。也可用 [`corral-lead` 技能](skills/corral-lead) 登记（Claude Code 中为 `/corral-lead`）。在稳定副本运行 `./install.sh --link-skills [DIR...]` 会改动用户 HOME 下的技能目录，须先征得用户同意。默认只处理已有的 agent 主目录，自定义目录中的链接需手动移除。
+在已接入的项目里开一个 agent 作 **Lead**，你只和它对话。每次新开或重开会话，让 Lead 在项目主 checkout 运行 `corral-lead`。也可用 [`corral-lead` 技能](skills/corral-lead) 登记（Claude Code 中为 `/corral-lead`）。用 Codex 作 Lead 时以 `codex --no-daemon` 启动（恢复会话用 `codex --no-daemon resume`），否则共享后台服务可能带入其他终端的 ID。登记后确认改名的是当前标签页。在稳定副本运行 `./install.sh --link-skills [DIR...]` 会改动用户 HOME 下的技能目录，须先征得用户同意。默认只处理已有的 agent 主目录，自定义目录中的链接需手动移除。
 
 请用自己直接打开的终端登记。子终端即使在父终端结束或移除后也不能登记。已有其他角色、批次或任务标签的终端，以及其他项目的 Lead，都不能登记。重复登记同一项目时，已指向你的 Orchestrator 不会再收到通知。
 

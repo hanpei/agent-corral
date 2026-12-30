@@ -33,13 +33,23 @@ def hc_error(result):
     return error if isinstance(error, dict) else {}
 
 
+CODEX_HINT = ("If this is Codex, its shared background service may carry another terminal's ID. "
+              "Restart it here with `codex --no-daemon`, or `codex --no-daemon resume` for an existing session.")
+
+
+class TerminalGone(ValueError):
+    pass
+
+
 def hc(command, *args, missing_ok=False, result=None):
     result = result or subprocess.run(["hc", command, "--json", *args], capture_output=True, text=True)
     if result.returncode:
-        if missing_ok and result.returncode == 3 and hc_error(result).get("kind") == "not_found":
+        gone = result.returncode == 3 and hc_error(result).get("kind") == "not_found"
+        if missing_ok and gone:
             return None
         reason = (result.stderr or result.stdout).strip()
-        raise ValueError(f"hc {command} {args[0] if args else ''} exit={result.returncode}: {reason}")
+        message = f"hc {command} {args[0] if args else ''} exit={result.returncode}: {reason}"
+        raise TerminalGone(message) if gone else ValueError(message)
     try:
         data = json.loads(result.stdout)
     except json.JSONDecodeError as error:
@@ -67,7 +77,7 @@ def live(role=None, repo=None):
 def terminal(address):
     detail = hc("get", address)
     if detail.get("address") != address or detail.get("state") != "live":
-        raise ValueError(f"terminal {address} is not live")
+        raise TerminalGone(f"terminal {address} is not live")
     labels = detail.get("labels")
     if not isinstance(labels, dict) or not all(isinstance(v, str) for v in labels.values()):
         raise ValueError(f"invalid labels for terminal {address}")
@@ -387,7 +397,10 @@ def name_tab(address, labels, created_ms):
 
 def lead(repo, args):
     address = args.terminal
-    current = candidate(repo, address)
+    try:
+        current = candidate(repo, address)
+    except TerminalGone as error:
+        raise ValueError(f"{error}\n{CODEX_HINT}") from error
     leads = live("lead", repo)
     if len(leads) > 1:
         raise ValueError(f"multiple Leads: {' '.join(leads)}")
@@ -425,7 +438,7 @@ def main():
     if a.replace is not None and a.terminal != os.environ.get("HC_TERMINAL_ID"):
         raise ValueError("replacement must run in the new Lead terminal")
     if not a.terminal:
-        raise ValueError("no terminal: run inside a Herdr terminal or pass --terminal")
+        raise ValueError(f"no terminal: run inside a Herdr terminal or pass --terminal\n{CODEX_HINT}")
     if not math.isfinite(a.timeout) or a.timeout < 0:
         raise ValueError("--timeout must be a finite number of seconds, 0 or more")
 

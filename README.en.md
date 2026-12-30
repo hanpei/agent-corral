@@ -22,7 +22,7 @@ To install manually, follow the same `INSTALL.md`. The [five sample hc roles](te
 
 ## Start a Batch
 
-Open one agent in an opted-in project as the **Lead**. You only talk to the Lead. Each time you start or reopen a Lead session, have it run `corral-lead` from the project's main checkout. You can also register with the [`corral-lead` skill](skills/corral-lead) (`/corral-lead` in Claude Code). Running `./install.sh --link-skills [DIR...]` in the stable clone changes skill directories under your home directory and requires your consent first. By default it uses only existing agent homes. Remove links in custom directories manually.
+Open one agent in an opted-in project as the **Lead**. You only talk to the Lead. Each time you start or reopen a Lead session, have it run `corral-lead` from the project's main checkout. You can also register with the [`corral-lead` skill](skills/corral-lead) (`/corral-lead` in Claude Code). Start a Codex Lead with `codex --no-daemon` (`codex --no-daemon resume` for an existing session). Otherwise the shared background service may supply another terminal's ID. After registering, check that the renamed tab is the current one. Running `./install.sh --link-skills [DIR...]` in the stable clone changes skill directories under your home directory and requires your consent first. By default it uses only existing agent homes. Remove links in custom directories manually.
 
 Register from a terminal you opened yourself. A terminal with a parent cannot register, even if the parent has finished or been removed. Terminals tagged with another role, a batch or a task, and Leads for other projects cannot register either. Registering again for the same project skips notifications to Orchestrators that already report to you.
 

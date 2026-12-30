@@ -103,7 +103,7 @@ base=<full-sha>
   - 非必要 helper 被拒时直接放弃并记入报告；`pack-refs` 拒绝在主命令成功、保护 ref 未变且工作区符合预期时仅记录；`mise` 跟踪配置写拒绝在工具已成功装载时继续使用已验证工具链。
   - 必需操作、外部路径或需扩权的拒绝一律报 BLOCK 并附命令/输出，不重试、不绕沙箱。
 - **交接与长消息**：长消息写到 `messages/`，`hc send` 只发绝对路径并检查送达。除归档记录外，`STATE.md` 由人工维护，剩余约 25% 上下文时在安全 checkpoint 记录 refs、活跃任务/JSON、授权、待决/阻断与报告；新会话先运行 `corral-status --run-dir "$run"` 对账，防重复派发。Lead 默认每批用新会话，批次收尾后由用户关闭旧会话。批次中途上下文超过约 12 万 token 时，Lead 补全 `STATE.md` 并提醒用户，是否更换由用户决定。
-- **Lead 登记与替换**：仅在用户要求时，从用户直接打开的终端在项目主 checkout 运行 `corral-lead`（或使用同名技能）。父终端已结束或移除的子终端也不能登记。每次启动 `corral-orchestrator`，`--parent` 必须与实际调用者 `HC_TERMINAL_ID` 一致，有登记时还必须是本项目唯一存活的 Lead。无登记时提示先登记并兼容放行。启动先取项目 Lead 锁，再取启动锁，从身份核验持有到带标签的终端创建完毕。
+- **Lead 登记与替换**：仅在用户要求时，从用户直接打开的终端在项目主 checkout 运行 `corral-lead`（或使用同名技能）。Codex 作 Lead 须用 `codex --no-daemon` 启动，否则共享后台服务可能带入其他终端的 ID。登记后请用户确认改名的是当前标签页。父终端已结束或移除的子终端也不能登记。每次启动 `corral-orchestrator`，`--parent` 必须与实际调用者 `HC_TERMINAL_ID` 一致，有登记时还必须是本项目唯一存活的 Lead。无登记时提示先登记并兼容放行。启动先取项目 Lead 锁，再取启动锁，从身份核验持有到带标签的终端创建完毕。
   - 已有其他 Lead 时原样转告 CONFIRM 或 BLOCK。身份和级联可确定时核对完整清单，特别指出 working 和所有会结束的终端。按实际父子关系和级联字段判断，outlive-parent 分支保留。用户明确同意后才原样执行提示的 `corral-lead --replace <地址>@<created_ms> --affected <sha8>`。指纹取目标及全部受影响后代按地址排序的（地址、created_ms、状态标志）的 SHA-256 前八位。状态分为 working、已报告的非 working、未知三类。成员、身份或状态类别变化都要重新确认，idle 与 done 互换不影响指纹。不猜参数、不自动重试。
   - 旧 Lead 的 `status=null` 可能表示尚未就绪或停在信任框，先由用户处理该终端。后代的 `status=null` 可能是普通程序未报告状态，清单逐个标为未知，确认关闭仍会结束它们。状态字段缺失或格式错误会阻断替换。带标签的 Orchestrator 仍须就绪。
   - 在项目锁内预检身份、级联和所有带标签 Orchestrator 的就绪状态，等待后复核。紧邻 `hc kill` 再查旧 Lead，仍有极小竞争窗口（kill 无原子条件）。只关闭，不移除或清标签。`hc get` 确认结束后，按普通流程先通知，再写 Orchestrator 的 `corral.lead`，最后登记新 Lead。若此时登记失败，旧 Lead 已关闭，新 Lead 尚未登记。核实投递后重跑普通 `corral-lead`，已指向新地址的不会再通知，须逐一复核并补齐回执。

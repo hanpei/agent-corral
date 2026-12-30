@@ -226,7 +226,7 @@ assert len(data["sent"]) == 1
 # Refusals before any change: no terminal, not opted in, linked worktree, dead terminal, a terminal
 # another one started, a second Lead.
 out, data = run("BLOCK", "no-terminal", dict(t20=me()), extra_env=dict(HC_TERMINAL_ID=""))
-assert "no terminal" in out and data["calls"] == []
+assert "no terminal" in out and "codex --no-daemon" in out and data["calls"] == []
 state.write_text(json.dumps(dict(calls=[], sent=[], terms=dict(t20=me(), t5=term(**role("orchestrator"))))))
 abbreviated = subprocess.run([command, "--sh"], cwd=repo, env=env, capture_output=True, text=True)
 assert abbreviated.returncode == 2 and not json.loads(state.read_text())["calls"], abbreviated
@@ -235,7 +235,13 @@ assert "not enabled" in out and data["calls"] == []
 out, data = run("BLOCK", "linked", dict(t20=me()), cwd=root / "linked")
 assert "main checkout" in out and data["calls"] == []
 out, data = run("BLOCK", "not-live", dict(t20=me(state="finished")))
-assert "not live" in out and [c[0] for c in data["calls"]] == ["get"]
+assert "not live" in out and "codex --no-daemon" in out and [c[0] for c in data["calls"]] == ["get"]
+# A stale ID inherited from the Codex background service: keep the hc error and add the restart hint.
+out, data = run("BLOCK", "not-found", dict(t5=term(**role("orchestrator"))))
+assert "exit=3" in out and "not_found" in out and "codex --no-daemon" in out, out
+assert [c[0] for c in data["calls"]] == ["get"]
+out, data = run("BLOCK", "hc-unavailable", dict(t20=me()), fail_get="t20")
+assert "exit=5" in out and "--no-daemon" not in out, out
 out, data = run("BLOCK", "child", dict(t20=me(parent="t9"), t9=term()))
 assert "started by t9" in out and not any(c[0] == "label" for c in data["calls"])
 for parent, others in (("t9", dict(t9=term(state="finished"))), ("t9", {}), ("", {}), (False, {}), ([], {})):
